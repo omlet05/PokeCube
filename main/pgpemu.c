@@ -70,6 +70,14 @@ uint8_t screen_on = 1;
 uint8_t backlight_level = 3; // 0=off (screen still on), 1..3 = PWM duty levels
 static uint8_t settings_overlay_on = 0;
 static int64_t settings_overlay_until = 0; // esp_timer_get_time() deadline, microseconds
+
+// Battery protection thresholds (LiPo): warn below 3.50V, cut the load below
+// 3.25V sustained — deep discharge is what damages/swells the cell.
+// (CC/CV charging + trickle pre-charge for very low cells is handled by the
+// onboard charger chip in hardware.)
+#define BATTERY_WARN_MV   3500
+#define BATTERY_CUTOFF_MV 3250
+static uint8_t low_batt_count = 0;
 uint8_t display_state = 0;
 uint8_t display_state_old = 0;
 uint8_t display_state_ready = 0;
@@ -1266,6 +1274,36 @@ static void main_task(void *pvParameters) {
                 }
             }
         }
+        // Battery protection: cut the load if the cell gets critically low
+        // (deep discharge damages the LiPo / swelling risk). Skipped while
+        // charging (USB present) or if the ADC reads ~0 (no battery connected).
+        if (task_time % 5 == 0) {
+            uint32_t mv = calculate_battery();
+            if (!charging && mv > 2500 && mv < BATTERY_CUTOFF_MV) {
+                if (++low_batt_count >= 2) {
+                    ESP_LOGW("BATTERY", "vbat=%lu mV critically low: cutting power to protect the cell", (unsigned long) mv);
+                    if (screen_on == 1) {
+                        TFT_fillRect(0, _height / 2 - 20, _width, 40, TFT_WHITE);
+                        TFT_setFont(MAIN_FONT, NULL);
+                        _fg = colors[2]; // red
+                        char msg[] = "BATT LOW";
+                        TFT_print(msg, (_width - TFT_getStringWidth(msg)) / 2, _height / 2 - TFT_getfontheight() / 2);
+                        _fg = colors[font_color];
+                    }
+                    nvs_write();
+                    fflush(stdout);
+                    vTaskDelay(2000 / portTICK_PERIOD_MS);
+#if CONFIG_EXAMPLE_DISPLAY_TYPE == 4
+                    gpio_hold_dis(POWER_LATCH_GPIO);
+                    gpio_set_level(POWER_LATCH_GPIO, 0); // board powers off on battery
+#endif
+                    set_backlight(0);
+                    esp_deep_sleep_start(); // fallback if still powered (USB)
+                }
+            } else {
+                low_batt_count = 0;
+            }
+        }
         // draw the settings overlay on top of everything while active
         if (screen_on == 1 && settings_overlay_on) {
             draw_settings_overlay();
@@ -1730,7 +1768,8 @@ void draw_settings_overlay(void) {
     snprintf(buf, sizeof (buf), "BT    %s", bt);
     TFT_print(buf, px + 8, y); y += 17;
     uint32_t mv = calculate_battery();
-    snprintf(buf, sizeof (buf), "Batt  %u%% %lumV%s", battery_char_value[0], (unsigned long) mv, charging ? " CHG" : "");
+    snprintf(buf, sizeof (buf), "Batt  %u%% %lumV%s%s", battery_char_value[0], (unsigned long) mv,
+             charging ? " CHG" : "", (!charging && mv > 2500 && mv < BATTERY_WARN_MV) ? " LOW" : "");
     TFT_print(buf, px + 8, y); y += 17;
     snprintf(buf, sizeof (buf), "Conn  %u max", cs->max_connections);
     TFT_print(buf, px + 8, y); y += 17;
@@ -1953,7 +1992,16 @@ void draw_battery() {
     //draw battery number
     //TFT_setFont(DETAIL_FONT, NULL);
     uint32_t adc_reading = calculate_battery();
-    
+
+    // low battery warning next to the icon
+    if (!charging && adc_reading > 2500 && adc_reading < BATTERY_WARN_MV) {
+        TFT_setFont(DETAIL_FONT, NULL);
+        _fg = colors[2]; // red
+        char low[] = "LOW";
+        TFT_print(low, _width - 30 - TFT_getStringWidth(low) - 6, 14 - (TFT_getfontheight() / 2));
+        _fg = colors[font_color];
+    }
+
     /*uint16_t length = snprintf(NULL, 0, "%u", adc_reading);
     char* battery_str = malloc(length + 1);
     snprintf(battery_str, length + 1, "%u", adc_reading);
@@ -1995,7 +2043,10 @@ void app_main() {
     gpio_set_level(POWER_LATCH_GPIO, 1);
     gpio_hold_en(POWER_LATCH_GPIO);
 #endif
-	calculate_battery();
+	uint32_t vbat_boot = calculate_battery();
+	if (!charging && vbat_boot > 2500 && vbat_boot < BATTERY_WARN_MV) {
+		ESP_LOGW("BATTERY", "low battery at boot: %lu mV", (unsigned long) vbat_boot);
+	}
 
     // NVS
     nvs_init();
