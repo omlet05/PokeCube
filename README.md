@@ -3,11 +3,7 @@ Pokemon GO Plus emulator using ESP32 with display (fork).
 
 This project is a DIY clone of the Pokémon Go Plus device, designed to interact with the Pokémon Go app. It uses an ESP32 board as its core, leveraging its Bluetooth capabilities to communicate with the mobile game. 
 
-![Alt text](Sulpogs.jpg?raw=true "Sulpogs")
-
-![Alt text](Sulpogs2.jpg?raw=true "Sulpogs (alt case)")
-
-![Alt text](Diagram.png?raw=true "Diagram")
+![Waveshare ESP32-S3-LCD-1.54](Waveshare-ESP32-S3-LCD-1.54.jpg "Waveshare ESP32-S3-LCD-1.54")
 
 ## Features
 This fork adds some features:
@@ -32,7 +28,8 @@ Below is a comprehensive list of the components needed to build your own Sulpog.
 ### Board
 The heart of the project, providing Bluetooth connectivity, processing power, and GPIO pins for interfacing with other components.
 
-[LilyGO TTGO T-Display with TFT Display](https://aliexpress.com/item/33048962331.html)
+On branch `port/esp32s3-waveshare-1p54`: [Waveshare ESP32-S3-LCD-1.54](https://www.waveshare.com/esp32-s3-lcd-1.54.htm) (240x240 LCD, BLE 5, battery header).
+Original: [LilyGO TTGO T-Display with TFT Display](https://aliexpress.com/item/33048962331.html)
 
 ### Case
 Although not an electronic component, a custom-designed 3D printed case can house the ESP32 and other components.
