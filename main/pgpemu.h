@@ -47,6 +47,8 @@
 #define GPIO_INPUT_IO_0 4   // PLUS button
 #define GPIO_INPUT_IO_1 5   // PWR button
 #define GPIO_OUTPUT_IO -1
+#define POWER_LATCH_GPIO 2  // BAT_EN: drive HIGH to latch battery power (P-FET Q2);
+                           // without it the board dies as soon as PWR is released on battery
 #else
 // TTGO T-Display
 #define GPIO_INPUT_IO_0 0

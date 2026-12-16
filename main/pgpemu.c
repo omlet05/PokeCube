@@ -9,6 +9,8 @@
 #include "esp_sleep.h"
 #include "aes/esp_aes.h"
 #include "driver/gpio.h"
+#include "driver/ledc.h"
+#include "esp_timer.h"
 
 #include "esp_system.h"
 #include "esp_mac.h"
@@ -18,6 +20,11 @@
 #include "control.h"
 
 static void set_backlight(uint8_t on);
+void backlight_init(void);
+void ui_show_settings_overlay(void);
+void ui_hide_settings_overlay(void);
+void draw_settings_overlay(void);
+uint32_t calculate_battery(void);
 #include "pgp-cert.h"
 #include "secrets.h"
 #include "esp_gatt_common_api.h"
@@ -60,6 +67,9 @@ uint8_t current_time = 60;
 
 uint8_t charging = 0;
 uint8_t screen_on = 1;
+uint8_t backlight_level = 3; // 0=off (screen still on), 1..3 = PWM duty levels
+static uint8_t settings_overlay_on = 0;
+static int64_t settings_overlay_until = 0; // esp_timer_get_time() deadline, microseconds
 uint8_t display_state = 0;
 uint8_t display_state_old = 0;
 uint8_t display_state_ready = 0;
@@ -1166,6 +1176,11 @@ static void main_task(void *pvParameters) {
     charging_prev = charging;
     current_time = waiting_time;
     while (1) {
+        // expire the settings overlay back to the normal screen
+        if (screen_on == 1 && settings_overlay_on && esp_timer_get_time() >= settings_overlay_until) {
+            settings_overlay_on = 0;
+            refresh_screen = 1;
+        }
         if (display_state == 3) {
             // Connected
             sleep(1); //wait for one second
@@ -1196,6 +1211,7 @@ static void main_task(void *pvParameters) {
                     gpio_set_level(GPIO_OUTPUT_IO, 0);
 #endif
                     screen_on = 0;
+                    settings_overlay_on = 0;
                     set_backlight(0);
                 }
             }
@@ -1245,9 +1261,14 @@ static void main_task(void *pvParameters) {
 #endif
                     esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_OFF);
                     esp_sleep_pd_config(ESP_PD_DOMAIN_XTAL, ESP_PD_OPTION_OFF);
+                    set_backlight(0); // backlight off during deep sleep
                     esp_deep_sleep_start();
                 }
             }
+        }
+        // draw the settings overlay on top of everything while active
+        if (screen_on == 1 && settings_overlay_on) {
+            draw_settings_overlay();
         }
         refresh_screen = 0;
     }
@@ -1257,48 +1278,103 @@ static void gpio_task(void* arg) {
     uint32_t io_num;
     uint8_t pressed0 = 1;
     uint8_t pressed1 = 1;
+    int64_t press0_time = 0;
+    int64_t press1_time = 0;
     for (;;) {
         if (xQueueReceive(gpio_evt_queue, &io_num, portMAX_DELAY)) {
             //printf("GPIO[%d] intr, val: %d\n", io_num, gpio_get_level(io_num));
             switch (io_num) {
                 case GPIO_INPUT_IO_0:
-                    // change color
+                    // PLUS button: short press = settings overlay, long press = cycle color
                     if (screen_on == 1) {
                         if (gpio_get_level(io_num) == 0) {
                             if (pressed0 == 1) {
                                 pressed0 = 0;
-                                if (font_color < color_size - 1) {
-                                    font_color++;
-                                } else {
-                                    font_color = 0;
-                                }
-                                _fg = colors[font_color];
-                                pokemon_changed = 2000; //trigger update
-                                if (screen_on == 1) {
-                                    refresh_screen = 1;
-                                }
-                                if (display_state == 3) {
-                                    pokemon_changed++;
-                                }
+                                press0_time = esp_timer_get_time();
                             }
                         } else {
+                            if (pressed0 == 0) {
+                                if (esp_timer_get_time() - press0_time >= 1200000) {
+                                    // long press: change color (previous behavior)
+                                    if (font_color < color_size - 1) {
+                                        font_color++;
+                                    } else {
+                                        font_color = 0;
+                                    }
+                                    _fg = colors[font_color];
+                                    pokemon_changed = 2000; //trigger update
+                                    refresh_screen = 1;
+                                    if (display_state == 3) {
+                                        pokemon_changed++;
+                                    }
+                                    nvs_write();
+                                } else {
+                                    // short press: toggle the settings overlay
+                                    if (settings_overlay_on) {
+                                        ui_hide_settings_overlay();
+                                    } else {
+                                        ui_show_settings_overlay();
+                                    }
+                                }
+                            }
                             pressed0 = 1;
                         }
                     }
                     break;
                 case GPIO_INPUT_IO_1:
-                    // toggle display
+                    // PWR button: short press cycles backlight 3->2->1->0->screen off,
+                    // long press toggles the screen on/off immediately
                     if (gpio_get_level(io_num) == 0) {
                         if (pressed1 == 1) {
                             pressed1 = 0;
-                            if (screen_on == 1) {
+                            press1_time = esp_timer_get_time();
+                        }
+                    } else {
+                        if (pressed1 == 0) {
+                            int64_t held = esp_timer_get_time() - press1_time;
+                            if (held >= 4000000) {
+                                // very long press: power off — cut the battery latch
+                                // (on USB power VSYS stays on, only the screen goes off)
+                                ESP_LOGI("GPIO", "PWR held >= 4s: cutting power latch");
                                 screensaver = 0;
                                 screen_on = 0;
+                                settings_overlay_on = 0;
+#if CONFIG_EXAMPLE_DISPLAY_TYPE == 4
+                                gpio_hold_dis(POWER_LATCH_GPIO);
+                                gpio_set_level(POWER_LATCH_GPIO, 0);
+#endif
+                            } else if (held >= 1200000) {
+                                // long press: screen on/off toggle
+                                if (screen_on == 1) {
+                                    screensaver = 0;
+                                    screen_on = 0;
+                                    settings_overlay_on = 0;
+                                } else {
+                                    screensaver = screensaver_time;
+                                    screen_on = 1;
+                                    backlight_level = 3;
+                                    pokemon_changed = 2000; //trigger update
+                                    refresh_screen = 1;
+                                }
                             } else {
-                                screensaver = screensaver_time;
-                                screen_on = 1;
-                                pokemon_changed = 2000; //trigger update
-                                refresh_screen = 1;
+                                // short press: cycle backlight level, then screen off
+                                if (screen_on == 0) {
+                                    screensaver = screensaver_time;
+                                    screen_on = 1;
+                                    backlight_level = 3;
+                                    pokemon_changed = 2000; //trigger update
+                                    refresh_screen = 1;
+                                } else if (backlight_level > 0) {
+                                    backlight_level--;
+                                } else {
+                                    screensaver = 0;
+                                    screen_on = 0;
+                                    settings_overlay_on = 0;
+                                }
+                                if (screen_on == 1) {
+                                    ui_show_settings_overlay();
+                                }
+                                nvs_write(); // persist backlight level
                             }
                             #if GPIO_OUTPUT_IO >= 0
             gpio_set_level(GPIO_OUTPUT_IO, screen_on);
@@ -1308,7 +1384,6 @@ static void gpio_task(void* arg) {
                                 display_clean();
                             }
                         }
-                    } else {
                         pressed1 = 1;
                     }
                     break;
@@ -1431,6 +1506,12 @@ void nvs_read() {
             device = _device;
             ESP_LOGI("NVS", "Done");
         }
+        int8_t _bkl = 3;
+        err = nvs_get_i8(my_handle, "backlight", &_bkl);
+        if (err == ESP_OK && _bkl >= 0 && _bkl <= 3) {
+            backlight_level = _bkl;
+            ESP_LOGI("NVS", "backlight level=%d", backlight_level);
+        }
 
         // Close
         nvs_close(my_handle);
@@ -1476,6 +1557,10 @@ void nvs_write() {
                 ESP_LOGI("NVS", "Done");
             }
 			err = nvs_set_i8(my_handle, "device", device);
+            if (err == ESP_OK) {
+                ESP_LOGI("NVS", "Done");
+            }
+            err = nvs_set_i8(my_handle, "backlight", (int8_t) backlight_level);
             if (err == ESP_OK) {
                 ESP_LOGI("NVS", "Done");
             }
@@ -1572,11 +1657,93 @@ void init_display() {
 }
 
 
-// Turn the LCD backlight on/off together with the screen state
+// Backlight: on the Waveshare board GPIO46 is driven by LEDC PWM so we get
+// several brightness levels (3=100%, 2=65%, 1=30%, 0=off while the panel stays on).
+#if PIN_NUM_BCKL > 0 && BACKLIGHT_USE_PWM
+static const uint32_t backlight_duty[4] = {0, 308, 666, 1023}; // 10-bit duty: 0/30/65/100%
+
+void backlight_init(void) {
+    ledc_timer_config_t tcfg = {
+        .speed_mode = LEDC_LOW_SPEED_MODE,
+        .duty_resolution = LEDC_TIMER_10_BIT,
+        .timer_num = LEDC_TIMER_0,
+        .freq_hz = 5000,
+        .clk_cfg = LEDC_AUTO_CLK,
+    };
+    ledc_timer_config(&tcfg);
+    ledc_channel_config_t ccfg = {
+        .gpio_num = PIN_NUM_BCKL,
+        .speed_mode = LEDC_LOW_SPEED_MODE,
+        .channel = LEDC_CHANNEL_0,
+        .intr_type = LEDC_INTR_DISABLE,
+        .timer_sel = LEDC_TIMER_0,
+        .duty = 0,
+        .hpoint = 0,
+    };
+    ledc_channel_config(&ccfg);
+    set_backlight(screen_on);
+    ESP_LOGI("GPIO", "backlight PWM on GPIO%d, level=%u", PIN_NUM_BCKL, backlight_level);
+}
+#endif
+
+// Turn the LCD backlight on/off together with the screen state;
+// when on, the current backlight_level (0..3) is applied.
 static void set_backlight(uint8_t on) {
-#if PIN_NUM_BCKL
+#if PIN_NUM_BCKL > 0 && BACKLIGHT_USE_PWM
+    uint8_t lvl = backlight_level > 3 ? 3 : backlight_level;
+    ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, on ? backlight_duty[lvl] : 0);
+    ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+#elif PIN_NUM_BCKL > 0
     gpio_set_level(PIN_NUM_BCKL, on ? PIN_BCKL_ON : PIN_BCKL_OFF);
 #endif
+}
+
+// ---------------------------------------------------------------------------
+// On-screen settings overlay (shown for 5s after a button/app settings change)
+// ---------------------------------------------------------------------------
+void ui_show_settings_overlay(void) {
+    settings_overlay_on = 1;
+    settings_overlay_until = esp_timer_get_time() + 5000000LL;
+}
+
+void ui_hide_settings_overlay(void) {
+    settings_overlay_on = 0;
+    refresh_screen = 1;
+}
+
+void draw_settings_overlay(void) {
+    const control_settings_t *cs = control_get_settings();
+    uint16_t px = 6, py = 34, pw = _width - 12, ph = 172;
+    TFT_fillRect(px, py, pw, ph, TFT_WHITE);
+    TFT_drawRect(px, py, pw, ph, colors[font_color]);
+
+    _fg = colors[font_color];
+    _bg = TFT_WHITE;
+    char title[] = "SETTINGS";
+    TFT_setFont(MAIN_FONT, NULL);
+    TFT_print(title, (_width - TFT_getStringWidth(title)) / 2, py + 6);
+
+    TFT_setFont(DETAIL_FONT, NULL);
+    char buf[40];
+    int y = py + 38;
+    const char *bt = display_state == 3 ? "Connected" : (display_state == 2 ? "Connecting" : "Ready");
+    snprintf(buf, sizeof (buf), "BT    %s", bt);
+    TFT_print(buf, px + 8, y); y += 17;
+    uint32_t mv = calculate_battery();
+    snprintf(buf, sizeof (buf), "Batt  %u%% %lumV%s", battery_char_value[0], (unsigned long) mv, charging ? " CHG" : "");
+    TFT_print(buf, px + 8, y); y += 17;
+    snprintf(buf, sizeof (buf), "Conn  %u max", cs->max_connections);
+    TFT_print(buf, px + 8, y); y += 17;
+    snprintf(buf, sizeof (buf), "LED   %s", cs->led_enabled ? "on" : "off");
+    TFT_print(buf, px + 8, y); y += 17;
+    snprintf(buf, sizeof (buf), "Auto  %s%s", cs->autospin ? "spin" : "-", cs->catch_mode ? "+catch" : "");
+    TFT_print(buf, px + 8, y); y += 17;
+    snprintf(buf, sizeof (buf), "Log   %u", cs->log_level);
+    TFT_print(buf, px + 8, y); y += 17;
+    snprintf(buf, sizeof (buf), "Bkl   %u%s", backlight_level, backlight_level == 0 ? " (off)" : "");
+    TFT_print(buf, px + 8, y); y += 17;
+    snprintf(buf, sizeof (buf), "Dev   %d", device);
+    TFT_print(buf, px + 8, y);
 }
 
 void display_clean() {
@@ -1818,6 +1985,16 @@ void draw_battery() {
 // =============================================================================
 
 void app_main() {
+#if CONFIG_EXAMPLE_DISPLAY_TYPE == 4
+    // Battery power latch (BAT_EN on GPIO2): the PWR button only powers the
+    // board momentarily through P-FET Q2; holding GPIO2 HIGH keeps VSYS on so
+    // the device keeps running from the LiPo when USB is unplugged.
+    // gpio_hold_en keeps the latch alive during deep sleep.
+    gpio_reset_pin(POWER_LATCH_GPIO);
+    gpio_set_direction(POWER_LATCH_GPIO, GPIO_MODE_OUTPUT);
+    gpio_set_level(POWER_LATCH_GPIO, 1);
+    gpio_hold_en(POWER_LATCH_GPIO);
+#endif
 	calculate_battery();
 
     // NVS
@@ -1833,6 +2010,9 @@ void app_main() {
 
     // Draw
     init_display();
+#if PIN_NUM_BCKL > 0 && BACKLIGHT_USE_PWM
+    backlight_init(); // LEDC PWM on the backlight pin, applies backlight_level from NVS
+#endif
     ESP_LOGI("DISPLAY", "Trying to draw something..");
     display_clean();
     draw_status();

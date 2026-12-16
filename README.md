@@ -55,8 +55,18 @@ Device-specific pin configuration lives in [components/tft/tftspi.h](components/
 | Function | GPIO |
 |---|---|
 | LCD (ST7789 240x240 SPI) | CS=21, DC=45, RST=40, MOSI=39, SCK=38, backlight=46 |
-| Buttons | PLUS=4 (GUI color), PWR=5 (display on/off, hold at boot to switch PGP profile), BOOT=0 (bootloader) |
+| Buttons | PLUS=4 (short press: settings overlay, long press: GUI color), PWR=5 (see below), BOOT=0 (bootloader) |
 | Battery sense (MX1.25 LiPo, 200K/100K divider x3) | GPIO1 = ADC1_CH0 |
+| Battery power latch (BAT_EN) | GPIO2 (driven HIGH at boot to keep the board powered from the LiPo) |
+
+### Buttons and power (Waveshare board)
+- **PWR short press**: cycles the LCD backlight level `3 -> 2 -> 1 -> 0 (backlight off, screen still on) -> screen off`; pressing again while off turns the screen back on at level 3. The level is persisted in NVS.
+- **PWR long press (>= 1.2 s)**: toggles the screen on/off immediately (backlight follows).
+- **PWR very long press (>= 4 s)**: powers the board off by releasing the battery latch (only effective on battery; on USB the board stays powered).
+- **Hold PWR at boot** + reset: switches the PGP profile (secrets slot).
+- **PLUS short press**: shows the settings overlay on the LCD for 5 s (BT state, battery %/mV/charging, max connections, LED, autospin/autocatch, log level, backlight level, profile). The overlay also appears automatically for 5 s whenever a setting is changed from the companion app.
+- **PLUS long press**: cycles the GUI color.
+- **Battery operation**: press PWR once to power on from the LiPo (the button only closes the power P-FET momentarily; the firmware then latches it via GPIO2/BAT_EN). Unplugging USB no longer powers the board off. Charging happens automatically while USB is connected (battery voltage read on GPIO1, "CHG" shown above 4.15V).
 
 ### Main changes of the ESP32-S3 port
 - ESP-IDF v5 build (CMake `idf_component_register`), target `esp32s3` via `sdkconfig.defaults.esp32s3`.
@@ -64,7 +74,8 @@ Device-specific pin configuration lives in [components/tft/tftspi.h](components/
 - New display profile `EXAMPLE_DISPLAY_TYPE4` (240x240, row offset 80) in `components/tft/tftspi.h`.
 - Bluetooth: Bluedroid (`CONFIG_BT_BLUEDROID_ENABLED=y`) with BLE 4.2 features enabled; pairing fixed for Android 15+ (accept security requests, drop stale bonds, only request encryption when not bonded).
 - Battery read on GPIO1 via the `esp_adc` oneshot API + curve-fitting calibration; converted to real battery mV through the onboard x3 divider, LiPo curve 3.0-4.2V, charging detected above 4.15V.
-- LCD backlight (GPIO46) now turns off together with the screen (PWR button / screensaver).
+- LCD backlight (GPIO46) is driven by LEDC PWM with 4 levels (3=100%, 2=65%, 1=30%, 0=off with the panel still on), persisted in NVS, and always off when the screen is off (PWR button / screensaver / deep sleep).
+- Battery power latch: GPIO2 (BAT_EN) is held HIGH from `app_main` (with `gpio_hold_en` for deep sleep), so the board keeps running on the LiPo when USB is unplugged; PWR held >= 4 s cuts the latch to power off.
 - **Companion app support**: a control GATT service (`bbe87709-5b89-4433-ab7f-8b8eef0d8e40`, command `...41` write / response `...42` indicate / event `...43` notify) compatible with the [shortcuts/pgpemu companion app](https://github.com/shortcuts/pgpemu). Supported ops: HELP, GET_DEVICE_INFO, GET_GLOBAL_SETTINGS, GET_RUNTIME_STATS (uptime/battery/charging), GET_LED_STATE, ADVERTISE_START/STOP, RESTART. The control service UUID is advertised in the scan response so the app can find the device.
 - The existing GUI adapts automatically to 240x240 (it uses `_width`/`_height`).
 
@@ -76,7 +87,7 @@ This port implements the **control GATT service** of the [shortcuts/pgpemu](http
 - Supported: HELP, GET/SET global settings (persisted in NVS), GET_DEVICE_INFO, GET_RUNTIME_STATS / GET_TASK_LIST / GET_CLIENT_STATES (UTF-8 text reports), GET_CLIENT_SUMMARY, GET_BATTERY, GET_LED_STATE, ADVERTISE_START/STOP, SET_MAX_CONNECTIONS, autospin/autocatch toggles, SET_CATCH_MODE, SET_LOG_LEVEL, FORGET_PAIRINGS, RESTART. OTA/provisioning return proper error codes.
 
 ### Notes
-- Keep the USB cable plugged in while testing: on battery alone the device deep-sleeps after 60s without a connection (by design). While USB is connected, charging is detected and the device stays on.
+- On battery, press the PWR button once to power on (the firmware latches BAT_EN/GPIO2, so the board keeps running when USB is unplugged). On battery alone the device still deep-sleeps after 60s without a connection (by design); while USB is connected, charging is detected and the device stays on.
 - If pairing ever gets stuck ("pairing in progress" in Pokémon GO): forget "Pokemon GO Plus" in the phone's Bluetooth settings (a stale bond blocks re-pairing on Android 16+), then pair again.
 - See [docs/TEST-ESP32S3-LCD-1.54.md](docs/TEST-ESP32S3-LCD-1.54.md) for the hardware test checklist.
 

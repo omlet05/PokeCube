@@ -166,6 +166,7 @@
 #define PIN_NUM_BCKL  46	// GPIO used for backlight control
 #define PIN_BCKL_ON   1     // GPIO value for backlight ON
 #define PIN_BCKL_OFF  0     // GPIO value for backlight OFF
+#define BACKLIGHT_USE_PWM 1 // GPIO46 driven by LEDC PWM (levels 0-3) from pgpemu.c, not plain GPIO
 // ---------------------------------------------------------
 
 #else

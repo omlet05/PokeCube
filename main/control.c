@@ -41,15 +41,6 @@ enum {
     IDX_CONTROL_LAST,
 };
 
-typedef struct {
-    uint8_t log_level;
-    uint8_t adv_enabled;
-    uint8_t max_connections;
-    uint8_t led_enabled;
-    uint8_t autospin;
-    uint8_t catch_mode;
-} control_settings_t;
-
 static control_settings_t settings = {
     .log_level = 2, .adv_enabled = 1, .max_connections = 1, .led_enabled = 1, .autospin = 0, .catch_mode = 0
 };
@@ -71,6 +62,11 @@ static void settings_save(void) {
     nvs_set_blob(h, "settings", &settings, sizeof(settings));
     nvs_commit(h);
     nvs_close(h);
+    ui_show_settings_overlay(); // reflect the change on the LCD
+}
+
+const control_settings_t *control_get_settings(void) {
+    return &settings;
 }
 
 static uint16_t control_handle_table[IDX_CONTROL_LAST];

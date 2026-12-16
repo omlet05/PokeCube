@@ -536,7 +536,7 @@ void TFT_PinsInit()
     esp_rom_gpio_pad_select_gpio(PIN_NUM_TCS);
     gpio_set_direction(PIN_NUM_TCS, GPIO_MODE_OUTPUT);
 #endif
-#if PIN_NUM_BCKL
+#if PIN_NUM_BCKL > 0 && !BACKLIGHT_USE_PWM
     esp_rom_gpio_pad_select_gpio(PIN_NUM_BCKL);
     gpio_set_direction(PIN_NUM_BCKL, GPIO_MODE_OUTPUT);
     gpio_set_level(PIN_NUM_BCKL, PIN_BCKL_OFF);
@@ -600,7 +600,7 @@ void TFT_display_init()
 	TFT_pushColorRep(TFT_STATIC_WIDTH_OFFSET, TFT_STATIC_HEIGHT_OFFSET, _width + TFT_STATIC_WIDTH_OFFSET -1, _height + TFT_STATIC_HEIGHT_OFFSET -1, (color_t){0,0,0}, (uint32_t)(_height*_width));
 
 	///Enable backlight
-#if PIN_NUM_BCKL
+#if PIN_NUM_BCKL > 0 && !BACKLIGHT_USE_PWM
     gpio_set_level(PIN_NUM_BCKL, PIN_BCKL_ON);
 #endif
 }

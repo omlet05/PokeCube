@@ -56,6 +56,21 @@
 #define CONTROL_EVENT_GAME_CONNECTED    0x01
 #define CONTROL_EVENT_GAME_DISCONNECTED 0x02
 
+// persisted companion settings (NVS namespace "ctrl", blob "settings")
+typedef struct {
+    uint8_t log_level;
+    uint8_t adv_enabled;
+    uint8_t max_connections;
+    uint8_t led_enabled;
+    uint8_t autospin;
+    uint8_t catch_mode;
+} control_settings_t;
+
+const control_settings_t *control_get_settings(void);
+
+// implemented in pgpemu.c — show the on-device settings overlay for a few seconds
+void ui_show_settings_overlay(void);
+
 // register the control GATT profile (call once after esp_bluedroid_enable)
 void control_init(void);
 
