@@ -68,6 +68,13 @@ Device-specific pin configuration lives in [components/tft/tftspi.h](components/
 - **Companion app support**: a control GATT service (`bbe87709-5b89-4433-ab7f-8b8eef0d8e40`, command `...41` write / response `...42` indicate / event `...43` notify) compatible with the [shortcuts/pgpemu companion app](https://github.com/shortcuts/pgpemu). Supported ops: HELP, GET_DEVICE_INFO, GET_GLOBAL_SETTINGS, GET_RUNTIME_STATS (uptime/battery/charging), GET_LED_STATE, ADVERTISE_START/STOP, RESTART. The control service UUID is advertised in the scan response so the app can find the device.
 - The existing GUI adapts automatically to 240x240 (it uses `_width`/`_height`).
 
+### Companion app compatibility (pgpemu)
+This port implements the **control GATT service** of the [shortcuts/pgpemu](https://github.com/shortcuts/pgpemu) project, so its Android companion app can connect and manage the device:
+
+- Service `bbe87709-5b89-4433-ab7f-8b8eef0d8e40` (advertised in the scan response so the app's scan filter finds it)
+- Command char `...41` (write, request = `[opcode][payload]`), response char `...42` (indicate, `[status][opcode][payload]`), event char `...43` (notify, `[seq][type][slot]`)
+- Supported: HELP, GET/SET global settings (persisted in NVS), GET_DEVICE_INFO, GET_RUNTIME_STATS / GET_TASK_LIST / GET_CLIENT_STATES (UTF-8 text reports), GET_CLIENT_SUMMARY, GET_BATTERY, GET_LED_STATE, ADVERTISE_START/STOP, SET_MAX_CONNECTIONS, autospin/autocatch toggles, SET_CATCH_MODE, SET_LOG_LEVEL, FORGET_PAIRINGS, RESTART. OTA/provisioning return proper error codes.
+
 ### Notes
 - Keep the USB cable plugged in while testing: on battery alone the device deep-sleeps after 60s without a connection (by design). While USB is connected, charging is detected and the device stays on.
 - If pairing ever gets stuck ("pairing in progress" in Pokémon GO): forget "Pokemon GO Plus" in the phone's Bluetooth settings (a stale bond blocks re-pairing on Android 16+), then pair again.

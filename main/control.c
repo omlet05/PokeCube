@@ -5,11 +5,14 @@
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "freertos/task.h"
 #include "esp_gap_ble_api.h"
 #include "esp_gatts_api.h"
 #include "esp_bt_main.h"
 #include "control.h"
 #include "pgpemu.h"
+#include "nvs_flash.h"
+#include "nvs.h"
 
 #define CONTROL_TAG "CONTROL"
 #define CONTROL_APP_ID 0x56
@@ -37,6 +40,38 @@ enum {
     IDX_CHAR_CONTROL_EVENT_CFG,
     IDX_CONTROL_LAST,
 };
+
+typedef struct {
+    uint8_t log_level;
+    uint8_t adv_enabled;
+    uint8_t max_connections;
+    uint8_t led_enabled;
+    uint8_t autospin;
+    uint8_t catch_mode;
+} control_settings_t;
+
+static control_settings_t settings = {
+    .log_level = 2, .adv_enabled = 1, .max_connections = 1, .led_enabled = 1, .autospin = 0, .catch_mode = 0
+};
+static uint32_t min_free_heap = 0xffffffff;
+
+static void settings_load(void) {
+    nvs_handle_t h;
+    if (nvs_open("ctrl", NVS_READWRITE, &h) != ESP_OK) return;
+    size_t len = sizeof(settings);
+    if (nvs_get_blob(h, "settings", &settings, &len) != ESP_OK || len != sizeof(settings)) {
+        // defaults already set
+    }
+    nvs_close(h);
+}
+
+static void settings_save(void) {
+    nvs_handle_t h;
+    if (nvs_open("ctrl", NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_set_blob(h, "settings", &settings, sizeof(settings));
+    nvs_commit(h);
+    nvs_close(h);
+}
 
 static uint16_t control_handle_table[IDX_CONTROL_LAST];
 static esp_gatt_if_t control_gatts_if = ESP_GATT_IF_NONE;
@@ -102,6 +137,11 @@ static const esp_gatts_attr_db_t control_gatt_db[IDX_CONTROL_LAST] = {
     },
 };
 
+static bool ble_is_bonded_local(uint16_t conn_id) {
+    (void)conn_id;
+    return esp_ble_get_bond_device_num() > 0;
+}
+
 static void control_send_response(esp_gatt_if_t gatts_if, uint16_t conn_id,
                                   uint8_t status, uint8_t opcode,
                                   const uint8_t *payload, uint16_t len) {
@@ -139,32 +179,53 @@ static void control_handle_command(esp_gatt_if_t gatts_if, uint16_t conn_id,
             break;
         }
         case CONTROL_OP_GET_GLOBAL_SETTINGS: {
-            memset(resp, 0, 7); // defaults: autospin off, catch mode off, led on, ...
-            rlen = 7;
+            // [logLevel, advEnabled, activeConnections, maxConnections, advActive, ledEnabled]
+            resp[0] = settings.log_level;
+            resp[1] = settings.adv_enabled;
+            resp[2] = (cert_state >= 3) ? 1 : 0;
+            resp[3] = settings.max_connections;
+            resp[4] = 1; // advertising active
+            resp[5] = settings.led_enabled;
+            rlen = 6;
             break;
         }
         case CONTROL_OP_SAVE_SETTINGS:
-            rlen = 0; // accepted, not persisted
+            settings_save();
+            rlen = 0;
             break;
         case CONTROL_OP_GET_LED_STATE: {
-            resp[0] = 0; // no user LED on this board
+            resp[0] = settings.led_enabled;
             rlen = 1;
             break;
         }
         case CONTROL_OP_GET_RUNTIME_STATS: {
+            // text report (the companion app decodes the payload as UTF-8 text)
             uint32_t vbat = calculate_battery();
             uint32_t uptime_s = (uint32_t)(esp_timer_get_time() / 1000000ULL);
-            resp[0] = uptime_s & 0xff; resp[1] = (uptime_s >> 8) & 0xff;
-            resp[2] = (uptime_s >> 16) & 0xff; resp[3] = (uptime_s >> 24) & 0xff;
-            resp[4] = vbat & 0xff; resp[5] = (vbat >> 8) & 0xff;
-            resp[6] = battery_char_value[0];
-            resp[7] = charging ? 1 : 0;
-            rlen = 8;
+            int n = snprintf((char*)resp, sizeof(resp),
+                "---RUNTIME---\n"
+                "Uptime: %lus\n"
+                "Heap free: %lu bytes\n"
+                "Battery: %lu mV (%d%%)%s\n"
+                "---STATS---\n"
+                "Connection %d:\n"
+                "- Caught: %d\n"
+                "- Fled: %d\n"
+                "- Spin: %d\n",
+                (unsigned long)uptime_s, (unsigned long)esp_get_free_heap_size(),
+                (unsigned long)vbat, battery_char_value[0], charging ? " (charging)" : "",
+                (int)last_conn_id, pokemon_caught, pokemon_seen, pokestops);
+            rlen = (n > 0) ? ((n < (int)sizeof(resp)) ? n : sizeof(resp) - 1) : 0;
             break;
         }
-        case CONTROL_OP_GET_TASK_LIST:
-            rlen = 0;
+        case CONTROL_OP_GET_TASK_LIST: {
+            static char task_buf[1024];
+            vTaskList(task_buf);
+            int n = snprintf((char*)resp, sizeof(resp), "%s\nHeap free: %lu bytes",
+                             task_buf, (unsigned long)esp_get_free_heap_size());
+            rlen = (n > 0) ? ((n < (int)sizeof(resp)) ? n : sizeof(resp) - 1) : 0;
             break;
+        }
         case CONTROL_OP_ADVERTISE_START:
             esp_ble_gap_start_advertising(&adv_params);
             rlen = 0;
@@ -173,9 +234,16 @@ static void control_handle_command(esp_gatt_if_t gatts_if, uint16_t conn_id,
             esp_ble_gap_stop_advertising();
             rlen = 0;
             break;
-        case CONTROL_OP_GET_CLIENT_STATES:
-            rlen = 0;
+        case CONTROL_OP_GET_CLIENT_STATES: {
+            int n = snprintf((char*)resp, sizeof(resp),
+                "---CLIENTS---\n"
+                "conn_id=%d cert_state=%d %s\n"
+                "bonded=%s\n",
+                (int)last_conn_id, cert_state, cert_state >= 3 ? "handshake done" : "waiting",
+                ble_is_bonded_local(last_conn_id) ? "yes" : "no");
+            rlen = (n > 0) ? ((n < (int)sizeof(resp)) ? n : sizeof(resp) - 1) : 0;
             break;
+        }
         case CONTROL_OP_RESET_CLIENT_STATES:
             rlen = 0;
             break;
@@ -194,8 +262,19 @@ static void control_handle_command(esp_gatt_if_t gatts_if, uint16_t conn_id,
         }
         case CONTROL_OP_GET_DEVICE_INFO: {
             const char *ver = "Sulpog-ESP32S3";
-            resp[0] = 0x0c; resp[1] = 0x04; resp[2] = 0x03; resp[3] = 0x05;
-            memset(resp + 4, 0, 12);
+            uint32_t uptime_s = (uint32_t)(esp_timer_get_time() / 1000000ULL);
+            uint32_t free_heap = esp_get_free_heap_size();
+            if (free_heap < min_free_heap) min_free_heap = free_heap;
+            resp[0] = 0x0c;                    // protocol version
+            resp[1] = 6;                       // max connections capability (6 PGP profiles)
+            resp[2] = 0x03;                    // reset reason
+            resp[3] = uptime_s & 0xff; resp[4] = (uptime_s >> 8) & 0xff;
+            resp[5] = (uptime_s >> 16) & 0xff; resp[6] = (uptime_s >> 24) & 0xff;
+            resp[7] = free_heap & 0xff; resp[8] = (free_heap >> 8) & 0xff;
+            resp[9] = (free_heap >> 16) & 0xff; resp[10] = (free_heap >> 24) & 0xff;
+            resp[11] = min_free_heap & 0xff; resp[12] = (min_free_heap >> 8) & 0xff;
+            resp[13] = (min_free_heap >> 16) & 0xff; resp[14] = (min_free_heap >> 24) & 0xff;
+            resp[15] = 0; // not provisioning
             size_t vlen = strlen(ver);
             if (vlen > 200) vlen = 200;
             memcpy(resp + 16, ver, vlen);
@@ -212,14 +291,36 @@ static void control_handle_command(esp_gatt_if_t gatts_if, uint16_t conn_id,
             break;
         }
         case CONTROL_OP_SET_MAX_CONNECTIONS:
-        case CONTROL_OP_TOGGLE_AUTOSPIN:
-        case CONTROL_OP_TOGGLE_AUTOCATCH:
+            if (plen >= 1) { settings.max_connections = payload[0] ? payload[0] : 1; settings_save(); }
+            break; // echo below
+        case CONTROL_OP_SET_LED_ENABLED:
+            if (plen >= 1) { settings.led_enabled = payload[0] ? 1 : 0; settings_save(); }
+            break;
         case CONTROL_OP_SET_AUTOSPIN:
         case CONTROL_OP_SET_AUTOCATCH:
-        case CONTROL_OP_SET_LOG_LEVEL:
-        case CONTROL_OP_CYCLE_LOG_LEVEL:
+            if (plen >= 2) { settings.autospin = payload[1] ? 1 : 0; settings_save(); }
+            break;
         case CONTROL_OP_SET_CATCH_MODE:
-        case CONTROL_OP_SET_LED_ENABLED:
+            if (plen >= 2) { settings.catch_mode = payload[1]; settings_save(); }
+            break;
+        case CONTROL_OP_TOGGLE_AUTOSPIN:
+            settings.autospin = !settings.autospin; settings_save();
+            resp[0] = settings.autospin; rlen = 1;
+            control_send_response(gatts_if, conn_id, status, opcode, resp, rlen);
+            return;
+        case CONTROL_OP_TOGGLE_AUTOCATCH:
+            settings.catch_mode = settings.catch_mode ? 0 : 1; settings_save();
+            resp[0] = settings.catch_mode; rlen = 1;
+            control_send_response(gatts_if, conn_id, status, opcode, resp, rlen);
+            return;
+        case CONTROL_OP_SET_LOG_LEVEL:
+            if (plen >= 1) { settings.log_level = payload[0] & 0x07; settings_save(); }
+            break;
+        case CONTROL_OP_CYCLE_LOG_LEVEL:
+            settings.log_level = (settings.log_level + 1) & 0x07; settings_save();
+            resp[0] = settings.log_level; rlen = 1;
+            control_send_response(gatts_if, conn_id, status, opcode, resp, rlen);
+            return;
         case CONTROL_OP_RENAME_KNOWN_DEVICE:
         case CONTROL_OP_FORGET_KNOWN_DEVICE:
         case CONTROL_OP_RESET_LIFETIME_STATS:
@@ -267,6 +368,14 @@ static void control_handle_command(esp_gatt_if_t gatts_if, uint16_t conn_id,
         default:
             status = CONTROL_STATUS_ERR_UNKNOWN_OPCODE;
             break;
+    }
+    // SET ops that stored a value fall through with rlen=0; echo the request payload like the reference firmware
+    if (rlen == 0 && plen > 0 && (opcode == CONTROL_OP_SET_MAX_CONNECTIONS || opcode == CONTROL_OP_SET_LED_ENABLED ||
+        opcode == CONTROL_OP_SET_AUTOSPIN || opcode == CONTROL_OP_SET_AUTOCATCH ||
+        opcode == CONTROL_OP_SET_CATCH_MODE || opcode == CONTROL_OP_SET_LOG_LEVEL)) {
+        if (plen > sizeof(resp)) plen = sizeof(resp);
+        memcpy(resp, payload, plen);
+        rlen = plen;
     }
     control_send_response(gatts_if, conn_id, status, opcode, resp, rlen);
 }
@@ -318,6 +427,10 @@ void control_init(void) {
     memcpy(GATTS_CHAR_UUID_CONTROL_RESPONSE + 1, uuid_base, 15);
     memcpy(GATTS_CHAR_UUID_CONTROL_EVENT + 1, uuid_base, 15);
 
+    settings_load();
+    ESP_LOGI(CONTROL_TAG, "settings: log=%d adv=%d maxconn=%d led=%d autospin=%d catch=%d",
+        settings.log_level, settings.adv_enabled, settings.max_connections,
+        settings.led_enabled, settings.autospin, settings.catch_mode);
     // NOTE: bluedroid has a single global GATTS callback (registered in pgpemu.c);
     // pgpemu.c routes our events to control_route_event().
     esp_ble_gatts_app_register(CONTROL_APP_ID);
