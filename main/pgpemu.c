@@ -1288,16 +1288,17 @@ void configure_gpio() {
         printf("error configuring inputs \n");
     }
 
+#if GPIO_OUTPUT_PIN_SEL != 0
     io_conf.intr_type = GPIO_INTR_DISABLE;
     io_conf.mode = GPIO_MODE_OUTPUT;
     io_conf.pin_bit_mask = GPIO_OUTPUT_PIN_SEL;
     io_conf.pull_down_en = 0;
     io_conf.pull_up_en = 0;
-    gpio_config(&io_conf);
     error = gpio_config(&io_conf);
     if (error != ESP_OK) {
         printf("error configuring outputs \n");
     }
+#endif
 
     //create a queue to handle gpio event from isr
     gpio_evt_queue = xQueueCreate(10, sizeof (uint32_t));

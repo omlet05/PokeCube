@@ -106,6 +106,7 @@ static esp_err_t _spi_tx(const uint8_t *data, size_t len)
 		memset(&t, 0, sizeof(t));
 		memcpy(t.tx_data, data, len);
 		t.length = len * 8;
+		t.flags = SPI_TRANS_USE_TXDATA;
 		return spi_device_transmit(disp_spi, &t);
 	}
 
