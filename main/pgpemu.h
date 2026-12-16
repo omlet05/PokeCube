@@ -68,11 +68,15 @@
 
 // Battery voltage sense ADC channel (through a voltage divider on the board)
 #if CONFIG_EXAMPLE_DISPLAY_TYPE == 4
-// Waveshare ESP32-S3-LCD-1.54: battery sense on GPIO9 = ADC1_CH8
-#define BATTERY_ADC_CHANNEL ADC_CHANNEL_8
+// Waveshare ESP32-S3-LCD-1.54 (sku 33869): battery sense net BAT_ADC on
+// GPIO4 = ADC1_CH3, through a 100K/100K divider (x2) to GND.
+// 12-bit reading is scaled >>2 to the 10-bit range used by BATTERY_MIN/MAX.
+#define BATTERY_ADC_CHANNEL ADC_CHANNEL_3
+#define BATTERY_DIVIDER_COEF 2
 #else
 // TTGO T-Display: battery sense on GPIO7 = ADC1_CH6
 #define BATTERY_ADC_CHANNEL ADC_CHANNEL_6
+#define BATTERY_DIVIDER_COEF 2
 #endif
 
 #define PATTERN_STOP_START 204
