@@ -65,6 +65,20 @@ static void settings_save(void) {
     ui_show_settings_overlay(); // reflect the change on the LCD
 }
 
+extern const esp_ble_adv_params_t adv_params; // from pgpemu.c
+void control_set_settings(const control_settings_t *s) {
+    uint8_t old_adv = settings.adv_enabled;
+    settings = *s;
+    if (settings.max_connections < 1) settings.max_connections = 1;
+    if (settings.max_connections > 6) settings.max_connections = 6;
+    if (settings.log_level > 7) settings.log_level = 7;
+    settings_save();
+    if (settings.adv_enabled != old_adv) {
+        if (settings.adv_enabled) esp_ble_gap_start_advertising(&adv_params);
+        else esp_ble_gap_stop_advertising();
+    }
+}
+
 const control_settings_t *control_get_settings(void) {
     return &settings;
 }

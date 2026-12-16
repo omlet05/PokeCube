@@ -68,6 +68,9 @@ typedef struct {
 
 const control_settings_t *control_get_settings(void);
 
+// replace persisted settings (clamped) and apply side effects (advertising on/off)
+void control_set_settings(const control_settings_t *s);
+
 // implemented in pgpemu.c — show the on-device settings overlay for a few seconds
 void ui_show_settings_overlay(void);
 

@@ -13,7 +13,7 @@ Only the three buttons are used; the other numbered parts (MCU ①, audio ③④
 
 | № | Button | GPIO | Action in this firmware |
 |---|--------|------|--------------------------|
-| **8** | **PLUS** | **GPIO4** | In Pokémon GO: the GO Plus button (spin PokéStop / throw ball). Short press: settings overlay on the LCD for 5 s; long press: cycle GUI color |
+| **8** | **PLUS** | **GPIO4** | In Pokémon GO: the GO Plus button (spin PokéStop / throw ball). **Short press: open the on-screen settings menu**; long press: cycle GUI color |
 | **9** | **PWR** | **GPIO5** | Short press: cycle LCD backlight `3→2→1→0 (off)→screen off`, then back on; long press ≥1.2 s: screen on/off; ≥4 s: power off (battery latch); **hold ≥2.5 s while powering on: switch to the next configured PGP profile** (empty slots are skipped — a short press to power on does NOT switch profile) |
 | **10** | **BOOT** | **GPIO0** | Hold + reset = bootloader/download mode (flashing); otherwise unused |
 
@@ -59,6 +59,8 @@ Add the keys in `main/secrets.c` (copy `main/secrets.c.example` first — it is 
 idf.py set-target esp32s3          # applies sdkconfig.defaults.esp32s3 (display type 4, 16MB flash, 8MB PSRAM)
 idf.py build
 # put the board in bootloader mode: hold BOOT (GPIO0), press RESET, release BOOT
+# NOTE: the partition table changed (3MB app) -> erase flash once before the first flash:
+# idf.py -p /dev/ttyACM0 erase_flash
 idf.py -p /dev/ttyACM0 flash monitor
 ```
 
@@ -68,7 +70,7 @@ Device-specific pin configuration lives in [components/tft/tftspi.h](components/
 | Function | GPIO |
 |---|---|
 | LCD (ST7789 240x240 SPI) | CS=21, DC=45, RST=40, MOSI=39, SCK=38, backlight=46 |
-| Buttons | PLUS=4 (short press: settings overlay, long press: GUI color), PWR=5 (see below), BOOT=0 (bootloader) |
+| Buttons | PLUS=4 (short press: **on-screen menu**, long press: GUI color), PWR=5 (see below), BOOT=0 (bootloader) |
 | Battery sense (MX1.25 LiPo, 200K/100K divider x3) | GPIO1 = ADC1_CH0 |
 | Battery power latch (BAT_EN) | GPIO2 (driven HIGH at boot to keep the board powered from the LiPo) |
 
@@ -77,8 +79,21 @@ Device-specific pin configuration lives in [components/tft/tftspi.h](components/
 - **PWR long press (>= 1.2 s)**: toggles the screen on/off immediately (backlight follows).
 - **PWR very long press (>= 4 s)**: powers the board off by releasing the battery latch (only effective on battery; on USB the board stays powered).
 - **Hold PWR at boot** + reset: switches the PGP profile (secrets slot).
-- **PLUS short press**: shows the settings overlay on the LCD for 5 s (BT state, battery %/mV/charging, max connections, LED, autospin/autocatch, log level, backlight level, profile). The overlay also appears automatically for 5 s whenever a setting is changed from the companion app.
+- **PLUS short press**: opens the **full-screen settings menu** on the LCD (see below). The small settings overlay still appears automatically for 5 s whenever a setting is changed from the companion app.
 - **PLUS long press**: cycles the GUI color.
+
+#### On-screen settings menu (PLUS short press)
+Navigable with the two buttons:
+
+| Input | In the menu list | While editing a value |
+|---|---|---|
+| **PLUS short** | next row | value +1 (wraps) |
+| **PLUS long (≥1.2 s)** | enter edit / execute action row | confirm & save |
+| **PWR short** | previous row | value −1 (wraps) |
+| **PWR long (≥1.2 s)** | exit menu | cancel edit |
+| **PWR ≥4 s** | power off (always works) | power off |
+
+Rows: Backlight (0–3, 0 = backlight off but screen on), Max conn (1–6), LED on/off, Autospin on/off, Autocatch on/off, Log level (0–7), Advertise on/off, PGP profile (0–5, applied after reboot), GUI color, Screensaver (off/10s/30s/60s/2min), Power off, Restart, Exit. All values are persisted in NVS. While the menu is open, no other UI (overlay, stats, battery warning, connect events) draws over it.
 - **Battery operation**: press PWR once to power on from the LiPo (the button only closes the power P-FET momentarily; the firmware then latches it via GPIO2/BAT_EN). Unplugging USB no longer powers the board off. Charging happens automatically while USB is connected (battery voltage read on GPIO1, "CHG" shown above 4.15V).
 
 ### Main changes of the ESP32-S3 port
