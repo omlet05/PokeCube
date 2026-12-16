@@ -2073,16 +2073,37 @@ void app_main() {
     configure_gpio();
     ESP_LOGI("GPIO", "Done");
 	
-	// Check for device switch
+	// Check for device switch.
+	// On battery the board is powered on BY pressing PWR, so a short press at boot
+	// must NOT switch profile (that would load an empty slot and make BLE
+	// undiscoverable). Only a long hold (>= 2.5 s) switches to the next
+	// non-empty profile.
 #if GPIO_INPUT_IO_1 >= 0
 	if (gpio_get_level(GPIO_INPUT_IO_1) == 0) {
-		if (device > 4) {
-			device = 0;
-		} else {
-			device = device + 1;
+		int64_t t0 = esp_timer_get_time();
+		while (esp_timer_get_time() - t0 < 2500000 && gpio_get_level(GPIO_INPUT_IO_1) == 0) {
+			vTaskDelay(pdMS_TO_TICKS(50));
 		}
-		set_device(device);
-		nvs_write();
+		if (gpio_get_level(GPIO_INPUT_IO_1) == 0) {
+			int8_t orig = device;
+			bool found = false;
+			for (int i = 1; i <= 6; i++) {
+				int8_t cand = (int8_t)((orig + i) % 6);
+				if (cand < 0) cand += 6;
+				set_device((uint8_t)cand);
+				bool empty = true;
+				for (int m = 0; m < 6; m++) { if (MAC[m] != 0) { empty = false; break; } }
+				if (!empty) { device = cand; found = true; break; }
+			}
+			if (!found) {
+				device = orig;
+				set_device((uint8_t)device);
+			}
+			nvs_write();
+			ESP_LOGI("GPIO", "PWR held >= 2.5s at boot: profile %d -> %d", orig, device);
+		} else {
+			ESP_LOGI("GPIO", "PWR pressed at boot (power-on): keeping profile %d", device);
+		}
 	}
 	draw_device();
 #endif

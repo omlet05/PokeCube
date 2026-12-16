@@ -14,7 +14,7 @@ Only the three buttons are used; the other numbered parts (MCU ①, audio ③④
 | № | Button | GPIO | Action in this firmware |
 |---|--------|------|--------------------------|
 | **8** | **PLUS** | **GPIO4** | In Pokémon GO: the GO Plus button (spin PokéStop / throw ball). Short press: settings overlay on the LCD for 5 s; long press: cycle GUI color |
-| **9** | **PWR** | **GPIO5** | Short press: cycle LCD backlight `3→2→1→0 (off)→screen off`, then back on; long press ≥1.2 s: screen on/off; ≥4 s: power off (battery latch); hold at boot + reset: switch PGP profile |
+| **9** | **PWR** | **GPIO5** | Short press: cycle LCD backlight `3→2→1→0 (off)→screen off`, then back on; long press ≥1.2 s: screen on/off; ≥4 s: power off (battery latch); **hold ≥2.5 s while powering on: switch to the next configured PGP profile** (empty slots are skipped — a short press to power on does NOT switch profile) |
 | **10** | **BOOT** | **GPIO0** | Hold + reset = bootloader/download mode (flashing); otherwise unused |
 
 ## Features
@@ -90,6 +90,7 @@ Device-specific pin configuration lives in [components/tft/tftspi.h](components/
 - **Battery safety**: the onboard charger chip handles CC/CV charging, trickle pre-charge for deeply discharged cells and 4.2V termination in hardware. Firmware adds deep-discharge protection: "LOW" warning below 3.50V (on the battery icon and in the settings overlay), and if the cell stays below 3.25V while not charging, the board shows "BATT LOW" for 2s then cuts the battery power latch (GPIO2) so the load stops before the cell is damaged (swelling risk).
 - LCD backlight (GPIO46) is driven by LEDC PWM with 4 levels (3=100%, 2=65%, 1=30%, 0=off with the panel still on), persisted in NVS, and always off when the screen is off (PWR button / screensaver / deep sleep).
 - Battery power latch: GPIO2 (BAT_EN) is held HIGH from `app_main` (with `gpio_hold_en` for deep sleep), so the board keeps running on the LiPo when USB is unplugged; PWR held >= 4 s cuts the latch to power off.
+- **PGP profile at boot**: the profile (`device` in NVS) is only changed when PWR is held **>= 2.5 s while powering on**; a short press (the normal way to power on from battery) keeps the current profile. Empty slots (all-zero MAC) are skipped when cycling. If the board is suddenly not visible in Bluetooth after a power cycle, power it on with PWR held >= 2.5 s until the LCD shows profile 0 (the one with the real keys).
 - **Companion app support**: a control GATT service (`bbe87709-5b89-4433-ab7f-8b8eef0d8e40`, command `...41` write / response `...42` indicate / event `...43` notify) compatible with the [shortcuts/pgpemu companion app](https://github.com/shortcuts/pgpemu). Supported ops: HELP, GET_DEVICE_INFO, GET_GLOBAL_SETTINGS, GET_RUNTIME_STATS (uptime/battery/charging), GET_LED_STATE, ADVERTISE_START/STOP, RESTART. The control service UUID is advertised in the scan response so the app can find the device.
 - The existing GUI adapts automatically to 240x240 (it uses `_width`/`_height`).
 
