@@ -1216,11 +1216,11 @@ static void main_task(void *pvParameters) {
                 }
             }
             
-            if (refresh_screen == 1) {
+            if (refresh_screen == 1 && !settings_overlay_on) {
                 draw_screen();
             }
 
-            if (screen_on == 1) {
+            if (screen_on == 1 && !settings_overlay_on) {
                 draw_stats();
                 if (task_time % 5 == 0 || refresh_screen == 1) {
                     draw_battery();
@@ -1234,15 +1234,15 @@ static void main_task(void *pvParameters) {
             if (display_state == 1) current_time--;
             sleep(1);
             task_time++;
-            if (screen_on == 1) {
+            if (screen_on == 1 && !settings_overlay_on) {
                 draw_status();
                 draw_stats();
                 if (task_time % 5 == 0 || refresh_screen == 1) {
                     draw_battery();
                 }
             }
-            
-            if (refresh_screen == 1) {
+
+            if (refresh_screen == 1 && !settings_overlay_on) {
                 draw_screen();
             }
             
