@@ -56,14 +56,16 @@ Device-specific pin configuration lives in [components/tft/tftspi.h](components/
 |---|---|
 | LCD (ST7789 240x240 SPI) | CS=21, DC=45, RST=40, MOSI=39, SCK=38, backlight=46 |
 | Buttons | PLUS=4 (GUI color), PWR=5 (display on/off, hold at boot to switch PGP profile), BOOT=0 (bootloader) |
-| Battery sense (MX1.25 LiPo, 1/2 divider) | GPIO1 = ADC1_CH0 |
+| Battery sense (MX1.25 LiPo, 200K/100K divider x3) | GPIO1 = ADC1_CH0 |
 
 ### Main changes of the ESP32-S3 port
 - ESP-IDF v5 build (CMake `idf_component_register`), target `esp32s3` via `sdkconfig.defaults.esp32s3`.
 - SPI: the legacy "lobo" driver (direct register access, incompatible with S3) is replaced by the standard ESP-IDF `spi_master` driver (chunked DMA transfers) in `components/tft/tftspi.c`.
 - New display profile `EXAMPLE_DISPLAY_TYPE4` (240x240, row offset 80) in `components/tft/tftspi.h`.
 - Bluetooth: Bluedroid (`CONFIG_BT_BLUEDROID_ENABLED=y`) with BLE 4.2 features enabled; pairing fixed for Android 15+ (accept security requests, drop stale bonds, only request encryption when not bonded).
-- Battery read on GPIO1 via the `esp_adc` oneshot API (12-bit scaled to the 10-bit thresholds).
+- Battery read on GPIO1 via the `esp_adc` oneshot API + curve-fitting calibration; converted to real battery mV through the onboard x3 divider, LiPo curve 3.0-4.2V, charging detected above 4.15V.
+- LCD backlight (GPIO46) now turns off together with the screen (PWR button / screensaver).
+- **Companion app support**: a control GATT service (`bbe87709-5b89-4433-ab7f-8b8eef0d8e40`, command `...41` write / response `...42` indicate / event `...43` notify) compatible with the [shortcuts/pgpemu companion app](https://github.com/shortcuts/pgpemu). Supported ops: HELP, GET_DEVICE_INFO, GET_GLOBAL_SETTINGS, GET_RUNTIME_STATS (uptime/battery/charging), GET_LED_STATE, ADVERTISE_START/STOP, RESTART. The control service UUID is advertised in the scan response so the app can find the device.
 - The existing GUI adapts automatically to 240x240 (it uses `_width`/`_height`).
 
 ### Notes

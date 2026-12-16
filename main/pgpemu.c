@@ -4,6 +4,8 @@
 #include "freertos/queue.h"
 #include "driver/uart.h"
 #include "esp_adc/adc_oneshot.h"
+#include "esp_adc/adc_cali.h"
+#include "esp_adc/adc_cali_scheme.h"
 #include "esp_sleep.h"
 #include "aes/esp_aes.h"
 #include "driver/gpio.h"
@@ -13,6 +15,9 @@
 #include "esp_log.h"
 #include "nvs_flash.h"
 #include "pgpemu.h"
+#include "control.h"
+
+static void set_backlight(uint8_t on);
 #include "pgp-cert.h"
 #include "secrets.h"
 #include "esp_gatt_common_api.h"
@@ -111,11 +116,14 @@ static uint8_t raw_scan_rsp_data[] = {
     /* tx power */
     0x02, 0x0a, 0xeb,
     /* service uuid */
-    0x03, 0x03, 0xFF, 0x00
+    0x03, 0x03, 0xFF, 0x00,
+    /* complete list of 128-bit service UUIDs: companion control service
+       bbe87709-5b89-4433-ab7f-8b8eef0d8e40 (little-endian) */
+    0x11, 0x07, 0x40, 0x8e, 0x0d, 0xef, 0x8e, 0x8b, 0x7f, 0xab, 0x33, 0x44, 0x89, 0x5b, 0x09, 0x77, 0xe8, 0xbb
 };
 
 
-static esp_ble_adv_params_t adv_params = {
+esp_ble_adv_params_t adv_params = {
     .adv_int_min = 0x20,
     .adv_int_max = 0x40,
     .adv_type = ADV_TYPE_IND,
@@ -166,7 +174,7 @@ static uint8_t cert_buffer[378];
 
 static const uint16_t GATTS_SERVICE_UUID_BATTERY = 0x180f;
 static const uint16_t GATTS_CHAR_UUID_BATTERY_LEVEL = 0x2a19;
-static uint8_t battery_char_value[1] = {0x60};
+uint8_t battery_char_value[1] = {0x60};
 
 
 static uint8_t reconnect_challenge[32];
@@ -926,6 +934,7 @@ static void gatts_profile_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_
             break;
         case ESP_GATTS_CONNECT_EVT:
             ESP_LOGI(GATTS_TABLE_TAG, "ESP_GATTS_CONNECT_EVT, conn_id = %d", param->connect.conn_id);
+            control_emit_event(CONTROL_EVENT_GAME_CONNECTED);
             esp_log_buffer_hex(GATTS_TABLE_TAG, param->connect.remote_bda, 6);
             esp_ble_conn_update_params_t conn_params = {0};
             memcpy(conn_params.bda, param->connect.remote_bda, sizeof (esp_bd_addr_t));
@@ -949,12 +958,14 @@ static void gatts_profile_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_
             break;
         case ESP_GATTS_DISCONNECT_EVT:
             ESP_LOGI(GATTS_TABLE_TAG, "ESP_GATTS_DISCONNECT_EVT, reason = %d", param->disconnect.reason);
+            control_emit_event(CONTROL_EVENT_GAME_DISCONNECTED);
             // TODO: disconnected
             display_state = 1;
             refresh_screen = 1;
             screensaver = screensaver_time;
             screen_on = 1;
             current_time = waiting_time;
+            set_backlight(1);
             #if GPIO_OUTPUT_IO >= 0
             gpio_set_level(GPIO_OUTPUT_IO, screen_on);
 #endif
@@ -1020,6 +1031,8 @@ static void gatts_profile_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_
 }
 
 static void gatts_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_if, esp_ble_gatts_cb_param_t *param) {
+    if (control_route_event(event, gatts_if, param)) return;
+
 
     /* If event is register event, store the gatts_if for each profile */
     if (event == ESP_GATTS_REG_EVT) {
@@ -1183,6 +1196,7 @@ static void main_task(void *pvParameters) {
                     gpio_set_level(GPIO_OUTPUT_IO, 0);
 #endif
                     screen_on = 0;
+                    set_backlight(0);
                 }
             }
             
@@ -1289,6 +1303,7 @@ static void gpio_task(void* arg) {
                             #if GPIO_OUTPUT_IO >= 0
             gpio_set_level(GPIO_OUTPUT_IO, screen_on);
 #endif
+                            set_backlight(screen_on);
                             if (screen_on == 0) {
                                 display_clean();
                             }
@@ -1556,6 +1571,14 @@ void init_display() {
     ESP_LOGI("SPI", "Done");
 }
 
+
+// Turn the LCD backlight on/off together with the screen state
+static void set_backlight(uint8_t on) {
+#if PIN_NUM_BCKL
+    gpio_set_level(PIN_NUM_BCKL, on ? PIN_BCKL_ON : PIN_BCKL_OFF);
+#endif
+}
+
 void display_clean() {
     TFT_fillRect(0, 0, _width, _height, TFT_WHITE);
 }
@@ -1691,10 +1714,12 @@ void draw_device() {
 static adc_oneshot_unit_handle_t adc1_handle = NULL;
 
 uint32_t calculate_battery() {
-    //battery percentage
+    // Battery voltage in millivolts, measured on BATTERY_ADC_CHANNEL through
+    // the board's resistor divider (BATTERY_DIVIDER_COEF, x2 on the Waveshare).
     uint32_t adc_reading = 0;
     uint8_t NO_OF_SAMPLES = 64;
     int raw = 0;
+    static adc_cali_handle_t cali_handle = NULL;
 
     if (adc1_handle == NULL) {
         adc_oneshot_unit_init_cfg_t init_config = {
@@ -1707,6 +1732,17 @@ uint32_t calculate_battery() {
             .bitwidth = ADC_BITWIDTH_12,
         };
         ESP_ERROR_CHECK(adc_oneshot_config_channel(adc1_handle, BATTERY_ADC_CHANNEL, &chan_config));
+#if ADC_CALI_SCHEME_CURVE_FITTING_SUPPORTED
+        adc_cali_curve_fitting_config_t cali_config = {
+            .unit_id = ADC_UNIT_1,
+            .chan = BATTERY_ADC_CHANNEL,
+            .atten = ADC_ATTEN_DB_12,
+            .bitwidth = ADC_BITWIDTH_12,
+        };
+        if (adc_cali_create_scheme_curve_fitting(&cali_config, &cali_handle) != ESP_OK) {
+            cali_handle = NULL;
+        }
+#endif
     }
 
     for (int i = 0; i < NO_OF_SAMPLES; i++) {
@@ -1715,27 +1751,35 @@ uint32_t calculate_battery() {
         }
     }
     adc_reading /= NO_OF_SAMPLES;
-    // scale 12-bit reading to the 10-bit range used by BATTERY_MIN/MAX
-    adc_reading = adc_reading >> 2;
 
-    charging = (adc_reading >= BATTERY_MAX + BATTERY_OFFSET);
-	
-	battery_char_value[0] = (((double)(adc_reading - BATTERY_MIN) / (BATTERY_MAX - BATTERY_MIN)) * 100);
-	if (battery_char_value[0] > 100) battery_char_value[0] = 100;
-	
-	//ESP_LOGI("BATTERY", "Perc %i", battery_char_value[0]);
-	
-	// Send battery percentage
-	//uint8_t notify_percentage[1];
-	//memset(notify_percentage, 0, 1);
-	//notify_percentage[0] = battery_char_value[0];
-	//esp_ble_gatts_send_indicate(last_if, last_conn_id, battery_handle_table[IDX_CHAR_BATTERY_LEVEL_VAL], sizeof (notify_percentage), notify_percentage, false);
+    // pin voltage in mV (calibrated when possible, ~3.1V full scale at 12dB otherwise)
+    int pin_mv = 0;
+    if (cali_handle) {
+        if (adc_cali_raw_to_voltage(cali_handle, adc_reading, &pin_mv) != ESP_OK) {
+            pin_mv = (adc_reading * 3100) / 4095;
+        }
+    } else {
+        pin_mv = (adc_reading * 3100) / 4095;
+    }
 
-    //ESP_LOGI("BATTERY", "Raw %i", adc_reading);
+    // real battery voltage through the divider
+    uint32_t vbat_mv = (uint32_t)pin_mv * BATTERY_DIVIDER_COEF;
 
-    //uint32_t voltage = esp_adc_cal_raw_to_voltage(adc_reading, adc_chars);
-    //ESP_LOGI("BATTERY", "Voltage %imV", voltage);
-    return adc_reading;
+    // charging: the onboard charger pulls the battery rail above 4.25V while USB is in
+    charging = (vbat_mv >= 4150);
+
+    // LiPo percentage: 3.0V..4.2V -> 0..100%
+    if (vbat_mv <= 3000) battery_char_value[0] = 0;
+    else if (vbat_mv >= 4200) battery_char_value[0] = 100;
+    else battery_char_value[0] = (uint8_t)(((vbat_mv - 3000) * 100) / 1200);
+
+    static bool bat_logged = false;
+    if (!bat_logged) {
+        bat_logged = true;
+        ESP_LOGI("BATTERY", "raw=%lu pin=%dmV vbat=%lumV chg=%d", (unsigned long)adc_reading, pin_mv, (unsigned long)vbat_mv, charging);
+    }
+
+    return vbat_mv;
 }
 
 void draw_battery() {
@@ -1756,9 +1800,10 @@ void draw_battery() {
 
     uint8_t width = 24;
     uint8_t height = 14;
-    adc_reading = (adc_reading > BATTERY_MIN) ? adc_reading : BATTERY_MIN;
-    adc_reading = (adc_reading < BATTERY_MAX) ? adc_reading : BATTERY_MAX;
-    uint8_t part = ((float) (adc_reading - BATTERY_MIN) / (float) (BATTERY_MAX - BATTERY_MIN)) * (width - 4);
+    // adc_reading is now the battery voltage in mV; map 3000..4200mV onto the icon
+    adc_reading = (adc_reading > 3000) ? adc_reading : 3000;
+    adc_reading = (adc_reading < 4200) ? adc_reading : 4200;
+    uint8_t part = ((float) (adc_reading - 3000) / (float) (4200 - 3000)) * (width - 4);
 
     TFT_drawRect(x, y - (height / 2), width, height, colors[font_color]);
     TFT_fillRect(x + width, (uint8_t) y - (height / 4), (uint8_t) (width / 8), (uint8_t) (height / 2), colors[font_color]);
@@ -1900,6 +1945,9 @@ void app_main() {
         ESP_LOGE(GATTS_TABLE_TAG, "gatts app register error, error code = %x", ret);
         return;
     }
+
+    // companion-app control service (separate GATT profile)
+    control_init();
 
     /* set the security iocap & auth_req & key size & init key response key parameters to the stack*/
     esp_ble_auth_req_t auth_req = ESP_LE_AUTH_BOND; //bonding with peer device after authentication

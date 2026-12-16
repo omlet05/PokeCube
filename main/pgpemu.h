@@ -72,11 +72,11 @@
 // GPIO1 = ADC1_CH0, through a 1/2 divider (x2) to GND.
 // 12-bit reading is scaled >>2 to the 10-bit range used by BATTERY_MIN/MAX.
 #define BATTERY_ADC_CHANNEL ADC_CHANNEL_0
-#define BATTERY_DIVIDER_COEF 2
+#define BATTERY_DIVIDER_COEF 3
 #else
 // TTGO T-Display: battery sense on GPIO7 = ADC1_CH6
 #define BATTERY_ADC_CHANNEL ADC_CHANNEL_6
-#define BATTERY_DIVIDER_COEF 2
+#define BATTERY_DIVIDER_COEF 3
 #endif
 
 #define PATTERN_STOP_START 204
