@@ -129,8 +129,8 @@ Une branche `port/esp32s3-waveshare-1p54` porte le projet sur la carte
   par le driver `spi_master` standard d'ESP-IDF (transferts DMA par blocs) dans `components/tft/tftspi.c`.
 - Nouveau profil d'affichage `EXAMPLE_DISPLAY_TYPE4` (240x240, offsets 0) dans `components/tft/tftspi.h` :
   - LCD : CS=GPIO21, DC=GPIO45, RST=GPIO40, MOSI=GPIO39, SCK=GPIO38, rétroéclairage=GPIO46
-  - Bouton : BOOT (GPIO0) — pas de second bouton ni de LED utilisateur sur cette carte
-  - Batterie : mesure ADC sur **GPIO4 (ADC1_CH3)** via le pont diviseur 100K/100K (x2) de la carte, API `esp_adc` oneshot (lecture 12 bits ramenée en 10 bits)
+  - Boutons : PLUS=GPIO4 (couleur GUI), PWR=GPIO5 (display on/off, switch profil au boot) ; BOOT=GPIO0 réservé au bootloader. Pas de LED utilisateur.
+  - Batterie : mesure ADC sur **GPIO1 (ADC1_CH0)** via le pont diviseur 1/2 (x2) de la carte, API `esp_adc` oneshot (lecture 12 bits ramenée en 10 bits)
 - BT : pile Bluedroid (`CONFIG_BT_BLUEDROID_ENABLED=y`) avec features BLE 4.2 activées.
 - La GUI existante s'adapte automatiquement car elle utilise `_width`/`_height` (240x240 ici).
 
@@ -144,5 +144,5 @@ idf.py flash monitor
 
 ### Notes
 - Renseigner vos clés dans `main/secrets.c` (extraction via Suota-Go-Plus, voir plus haut).
-- Le bouton BOOT (GPIO0) change la couleur de la GUI ; la mise en veille profonde et le
-  changement de profil PGP (qui nécessitaient le 2e bouton) sont désactivés sur cette carte.
+- Boutons : **PLUS (GPIO4)** change la couleur de la GUI, **PWR (GPIO5)** allume/éteint l'écran
+  et, maintenu au boot, change de profil PGP (comme sur le TTGO T-Display).

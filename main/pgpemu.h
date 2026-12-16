@@ -42,10 +42,10 @@
 #define SCAN_RSP_CONFIG_FLAG        (1 << 1)
 
 #if CONFIG_EXAMPLE_DISPLAY_TYPE == 4
-// Waveshare ESP32-S3-LCD-1.54: only the BOOT button (GPIO0) is available,
-// no user LED and no second button on this board.
-#define GPIO_INPUT_IO_0 0
-#define GPIO_INPUT_IO_1 -1
+// Waveshare ESP32-S3-LCD-1.54 (sku 33869): custom buttons PLUS=GPIO4, PWR=GPIO5
+// (BOOT=GPIO0 is reserved for the bootloader). No user LED on this board.
+#define GPIO_INPUT_IO_0 4   // PLUS button
+#define GPIO_INPUT_IO_1 5   // PWR button
 #define GPIO_OUTPUT_IO -1
 #else
 // TTGO T-Display
@@ -69,9 +69,9 @@
 // Battery voltage sense ADC channel (through a voltage divider on the board)
 #if CONFIG_EXAMPLE_DISPLAY_TYPE == 4
 // Waveshare ESP32-S3-LCD-1.54 (sku 33869): battery sense net BAT_ADC on
-// GPIO4 = ADC1_CH3, through a 100K/100K divider (x2) to GND.
+// GPIO1 = ADC1_CH0, through a 1/2 divider (x2) to GND.
 // 12-bit reading is scaled >>2 to the 10-bit range used by BATTERY_MIN/MAX.
-#define BATTERY_ADC_CHANNEL ADC_CHANNEL_3
+#define BATTERY_ADC_CHANNEL ADC_CHANNEL_0
 #define BATTERY_DIVIDER_COEF 2
 #else
 // TTGO T-Display: battery sense on GPIO7 = ADC1_CH6
