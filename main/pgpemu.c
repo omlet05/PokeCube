@@ -455,6 +455,19 @@ static void generate_first_challenge() {
             (struct challenge_data *) cert_buffer);
 }
 
+
+static bool ble_is_bonded(const esp_bd_addr_t bda) {
+    int dev_num = esp_ble_get_bond_device_num();
+    if (dev_num <= 0) return false;
+    if (dev_num > CONFIG_BT_SMP_MAX_BONDS) dev_num = CONFIG_BT_SMP_MAX_BONDS;
+    static esp_ble_bond_dev_t dev_list[CONFIG_BT_SMP_MAX_BONDS];
+    if (esp_ble_get_bond_device_list(&dev_num, dev_list) != ESP_OK) return false;
+    for (int i = 0; i < dev_num; i++) {
+        if (memcmp(dev_list[i].bd_addr, bda, ESP_BD_ADDR_LEN) == 0) return true;
+    }
+    return false;
+}
+
 static void gap_event_handler(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param) {
     switch (event) {
         case ESP_GAP_BLE_ADV_DATA_RAW_SET_COMPLETE_EVT:
@@ -485,6 +498,19 @@ static void gap_event_handler(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param
                 ESP_LOGE(GATTS_TABLE_TAG, "Advertising stop failed");
             } else {
                 ESP_LOGI(GATTS_TABLE_TAG, "Stop adv successfully\n");
+            }
+            break;
+        case ESP_GAP_BLE_SEC_REQ_EVT:
+            // Le telephone initie le pairing : accepter la demande de securite (Just Works).
+            ESP_LOGI(GATTS_TABLE_TAG, "security request received, accepting");
+            esp_ble_gap_security_rsp(param->ble_security.ble_req.bd_addr, true);
+            break;
+        case ESP_GAP_BLE_AUTH_CMPL_EVT:
+            ESP_LOGI(GATTS_TABLE_TAG, "auth completed: success=%d", param->ble_security.auth_cmpl.success);
+            if (!param->ble_security.auth_cmpl.success) {
+                // Bond probablement desynchronise (ex: NVS effacee) : on le supprime pour
+                // que le prochain appairage reparte a zero des deux cotes.
+                esp_ble_remove_bond_device(param->ble_security.auth_cmpl.bd_addr);
             }
             break;
         case ESP_GAP_BLE_UPDATE_CONN_PARAMS_EVT:
@@ -913,7 +939,11 @@ static void gatts_profile_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_
             last_conn_id = param->write.conn_id;
             last_if = gatts_if;
 
-            esp_ble_set_encryption(param->connect.remote_bda, ESP_BLE_SEC_ENCRYPT_MITM);
+            // Demande le chiffrement a la connexion seulement si aucun bond LTK n'existe :
+            // sinon Android envoie Start Encryption en meme temps et bluedroid bloque ("busy").
+            if (!ble_is_bonded(param->connect.remote_bda)) {
+                esp_ble_set_encryption(param->connect.remote_bda, ESP_BLE_SEC_ENCRYPT_MITM);
+            }
             TFT_setFont(MAIN_FONT, NULL);
             display_state = 2;
             break;
