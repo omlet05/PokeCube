@@ -3,13 +3,13 @@
 #include "freertos/event_groups.h"
 #include "freertos/queue.h"
 #include "driver/uart.h"
-#include <driver/adc.h>
-#include "esp_adc_cal.h"
+#include "esp_adc/adc_oneshot.h"
 #include "esp_sleep.h"
 #include "aes/esp_aes.h"
 #include "driver/gpio.h"
 
 #include "esp_system.h"
+#include "esp_mac.h"
 #include "esp_log.h"
 #include "nvs_flash.h"
 #include "pgpemu.h"
@@ -71,7 +71,7 @@ uint8_t nvs_lock = 0;
 static QueueHandle_t button_queue;
 static QueueHandle_t uart0_queue;
 
-static xQueueHandle gpio_evt_queue = NULL;
+static QueueHandle_t gpio_evt_queue = NULL;
 
 TaskHandle_t xHandleMainTask = NULL;
 
@@ -925,7 +925,9 @@ static void gatts_profile_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_
             screensaver = screensaver_time;
             screen_on = 1;
             current_time = waiting_time;
+            #if GPIO_OUTPUT_IO >= 0
             gpio_set_level(GPIO_OUTPUT_IO, screen_on);
+#endif
             cert_state = 0;
             nvs_write();
 
@@ -1023,7 +1025,7 @@ static void uart_event_task(void *pvParameters) {
     uint8_t* dtmp = (uint8_t*) malloc(RD_BUF_SIZE);
     for (;;) {
         //Waiting for UART event.
-        if (xQueueReceive(uart0_queue, (void *) &event, (portTickType) portMAX_DELAY)) {
+        if (xQueueReceive(uart0_queue, (void *) &event, (TickType_t) portMAX_DELAY)) {
             bzero(dtmp, RD_BUF_SIZE);
             ESP_LOGI(TAG, "uart[%d] event:", EX_UART_NUM);
             switch (event.type) {
@@ -1147,7 +1149,9 @@ static void main_task(void *pvParameters) {
             if (screensaver > 0 && charging == 0) {
                 screensaver--;
                 if (screensaver == 0) {
+                    #if GPIO_OUTPUT_IO >= 0
                     gpio_set_level(GPIO_OUTPUT_IO, 0);
+#endif
                     screen_on = 0;
                 }
             }
@@ -1191,8 +1195,10 @@ static void main_task(void *pvParameters) {
                     fflush(stdout);
                     esp_bluedroid_disable();
                     esp_bt_controller_disable();
+#if !CONFIG_IDF_TARGET_ESP32S3
                     esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_SLOW_MEM, ESP_PD_OPTION_OFF);
                     esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_FAST_MEM, ESP_PD_OPTION_OFF);
+#endif
                     esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_OFF);
                     esp_sleep_pd_config(ESP_PD_DOMAIN_XTAL, ESP_PD_OPTION_OFF);
                     esp_deep_sleep_start();
@@ -1250,7 +1256,9 @@ static void gpio_task(void* arg) {
                                 pokemon_changed = 2000; //trigger update
                                 refresh_screen = 1;
                             }
-                            gpio_set_level(GPIO_OUTPUT_IO, screen_on);
+                            #if GPIO_OUTPUT_IO >= 0
+            gpio_set_level(GPIO_OUTPUT_IO, screen_on);
+#endif
                             if (screen_on == 0) {
                                 display_clean();
                             }
@@ -1280,7 +1288,7 @@ void configure_gpio() {
         printf("error configuring inputs \n");
     }
 
-    io_conf.intr_type = GPIO_PIN_INTR_DISABLE;
+    io_conf.intr_type = GPIO_INTR_DISABLE;
     io_conf.mode = GPIO_MODE_OUTPUT;
     io_conf.pin_bit_mask = GPIO_OUTPUT_PIN_SEL;
     io_conf.pull_down_en = 0;
@@ -1299,7 +1307,9 @@ void configure_gpio() {
     gpio_install_isr_service(ESP_INTR_FLAG_DEFAULT);
     //hook isr handler for specific gpio pin
     gpio_isr_handler_add(GPIO_INPUT_IO_0, gpio_isr_handler, (void*) GPIO_INPUT_IO_0);
+#if GPIO_INPUT_IO_1 >= 0
     gpio_isr_handler_add(GPIO_INPUT_IO_1, gpio_isr_handler, (void*) GPIO_INPUT_IO_1);
+#endif
 }
 
 static void IRAM_ATTR gpio_isr_handler(void* arg) {
@@ -1467,38 +1477,36 @@ void init_display() {
     // Initialize pins
     TFT_PinsInit();
 
-    // Configure SPI devices
-    spi_lobo_device_handle_t spi;
-
-    spi_lobo_bus_config_t buscfg = {
-        .miso_io_num = PIN_NUM_MISO, // set SPI MISO pin
+    // Configure SPI bus and attach the display device (standard spi_master driver)
+    spi_bus_config_t buscfg = {
+        .miso_io_num = PIN_NUM_MISO, // set SPI MISO pin (-1 if not connected)
         .mosi_io_num = PIN_NUM_MOSI, // set SPI MOSI pin
         .sclk_io_num = PIN_NUM_CLK, // set SPI CLK pin
         .quadwp_io_num = -1,
         .quadhd_io_num = -1,
-        .max_transfer_sz = 6 * 1024,
+        .max_transfer_sz = 8 * 1024,
     };
-    spi_lobo_device_interface_config_t devcfg = {
-        .clock_speed_hz = 8000000, // Initial clock out at 8 MHz
+    ret = spi_bus_initialize(SPI_BUS, &buscfg, SPI_DMA_CH_AUTO);
+    assert(ret == ESP_OK);
+
+    spi_device_interface_config_t devcfg = {
+        .clock_speed_hz = DEFAULT_SPI_CLOCK, // clock out at DEFAULT_SPI_CLOCK
         .mode = 0, // SPI mode 0
         .spics_io_num = -1, // we will use external CS pin
-        .spics_ext_io_num = PIN_NUM_CS, // external CS pin
-        .flags = LB_SPI_DEVICE_HALFDUPLEX, // ALWAYS SET  to HALF DUPLEX MODE!! for display spi
+        .queue_size = 7,
     };
 
-    ret = spi_lobo_bus_add_device(SPI_BUS, &buscfg, &devcfg, &spi);
+    ret = spi_bus_add_device(SPI_BUS, &devcfg, &disp_spi);
     assert(ret == ESP_OK);
     ESP_LOGI("SPI", "display device added to spi bus (%d)", SPI_BUS);
-    disp_spi = spi;
 
     // ==== Test select/deselect ====
-    ret = spi_lobo_device_select(spi, 1);
+    ret = disp_select();
     assert(ret == ESP_OK);
-    ret = spi_lobo_device_deselect(spi);
+    ret = disp_deselect();
     assert(ret == ESP_OK);
 
-    ESP_LOGI("SPI", "attached display device, speed=%u", spi_lobo_get_speed(spi));
-    ESP_LOGI("SPI", "bus uses native pins: %s", (spi_lobo_uses_native_pins(spi) ? "true" : "false"));
+    ESP_LOGI("SPI", "attached display device");
 
     // Initialize display
     ESP_LOGI("SPI", "display init...");
@@ -1649,20 +1657,35 @@ void draw_device() {
 	TFT_print(str, _width-10, (_height - 14) - (TFT_getfontheight() / 2));
 }
 
+static adc_oneshot_unit_handle_t adc1_handle = NULL;
+
 uint32_t calculate_battery() {
     //battery percentage
     uint32_t adc_reading = 0;
     uint8_t NO_OF_SAMPLES = 64;
-    adc1_config_width(ADC_WIDTH_BIT_10); //ADC_WIDTH_BIT_10
-    adc1_config_channel_atten(ADC1_CHANNEL_6, ADC_ATTEN_DB_11); //ADC_ATTEN_DB_6
+    int raw = 0;
 
-    //esp_adc_cal_characteristics_t *adc_chars = calloc(1, sizeof(esp_adc_cal_characteristics_t));
-    //Type of calibration value used to characterize ADC is eFuse Vref
+    if (adc1_handle == NULL) {
+        adc_oneshot_unit_init_cfg_t init_config = {
+            .unit_id = ADC_UNIT_1,
+            .ulp_mode = ADC_ULP_MODE_DISABLE,
+        };
+        ESP_ERROR_CHECK(adc_oneshot_new_unit(&init_config, &adc1_handle));
+        adc_oneshot_chan_cfg_t chan_config = {
+            .atten = ADC_ATTEN_DB_12,
+            .bitwidth = ADC_BITWIDTH_12,
+        };
+        ESP_ERROR_CHECK(adc_oneshot_config_channel(adc1_handle, BATTERY_ADC_CHANNEL, &chan_config));
+    }
 
     for (int i = 0; i < NO_OF_SAMPLES; i++) {
-        adc_reading += adc1_get_raw(ADC1_CHANNEL_6);
+        if (adc_oneshot_read(adc1_handle, BATTERY_ADC_CHANNEL, &raw) == ESP_OK) {
+            adc_reading += raw;
+        }
     }
     adc_reading /= NO_OF_SAMPLES;
+    // scale 12-bit reading to the 10-bit range used by BATTERY_MIN/MAX
+    adc_reading = adc_reading >> 2;
 
     charging = (adc_reading >= BATTERY_MAX + BATTERY_OFFSET);
 	
@@ -1740,6 +1763,7 @@ void app_main() {
     ESP_LOGI("GPIO", "Done");
 	
 	// Check for device switch
+#if GPIO_INPUT_IO_1 >= 0
 	if (gpio_get_level(GPIO_INPUT_IO_1) == 0) {
 		if (device > 4) {
 			device = 0;
@@ -1750,6 +1774,7 @@ void app_main() {
 		nvs_write();
 	}
 	draw_device();
+#endif
 	
     /* Initialize NVS. */
     esp_err_t ret;

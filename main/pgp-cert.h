@@ -5,6 +5,7 @@
 
 #ifdef ESP_PLATFORM
 #include "esp_system.h"
+#include "esp_random.h"
 #include "aes/esp_aes.h"
 
 #define AES_Context esp_aes_context

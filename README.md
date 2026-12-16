@@ -114,3 +114,35 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---
+
+## Portage ESP32-S3 — Waveshare ESP32-S3-LCD-1.54 (240x240)
+
+Une branche `port/esp32s3-waveshare-1p54` porte le projet sur la carte
+**Waveshare ESP32-S3-LCD-1.54** (ESP32-S3, écran 1.54" 240x240 ST7789, 262K couleurs,
+2 micros, Wi-Fi 2.4GHz + BLE 5) avec **ESP-IDF v5.x** (testé avec v5.3.2).
+
+### Changements principaux
+- Build ESP-IDF v5 (CMake `idf_component_register`), cible `esp32s3` via `sdkconfig.defaults.esp32s3`.
+- Pilote SPI : le driver « lobo » (accès direct aux registres, incompatible S3) est remplacé
+  par le driver `spi_master` standard d'ESP-IDF (transferts DMA par blocs) dans `components/tft/tftspi.c`.
+- Nouveau profil d'affichage `EXAMPLE_DISPLAY_TYPE4` (240x240, offsets 0) dans `components/tft/tftspi.h` :
+  - LCD : CS=GPIO21, DC=GPIO45, RST=GPIO40, MOSI=GPIO39, SCK=GPIO38, rétroéclairage=GPIO46
+  - Bouton : BOOT (GPIO0) — pas de second bouton ni de LED utilisateur sur cette carte
+  - Batterie : mesure ADC sur GPIO9 (ADC1_CH8), API `esp_adc` oneshot
+- BT : pile Bluedroid (`CONFIG_BT_BLUEDROID_ENABLED=y`) avec features BLE 4.2 activées.
+- La GUI existante s'adapte automatiquement car elle utilise `_width`/`_height` (240x240 ici).
+
+### Build
+```bash
+. ~/esp-idf-v5.3.2/export.sh   # ou votre installation ESP-IDF v5
+idf.py set-target esp32s3      # applique sdkconfig.defaults.esp32s3 (display type 4)
+idf.py build
+idf.py flash monitor
+```
+
+### Notes
+- Renseigner vos clés dans `main/secrets.c` (extraction via Suota-Go-Plus, voir plus haut).
+- Le bouton BOOT (GPIO0) change la couleur de la GUI ; la mise en veille profonde et le
+  changement de profil PGP (qui nécessitaient le 2e bouton) sont désactivés sur cette carte.

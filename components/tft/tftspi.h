@@ -8,7 +8,7 @@
 #define _TFTSPI_H_
 
 #include "tftspi.h"
-#include "spi_master_lobo.h"
+#include "driver/spi_master.h"
 #include "sdkconfig.h"
 #include "stmpe610.h"
 
@@ -131,6 +131,42 @@
 
 // ---------------------------------------------------------
 
+#elif CONFIG_EXAMPLE_DISPLAY_TYPE == 4
+
+// ** Set the correct configuration for Waveshare ESP32-S3-LCD-1.54
+// ** (ESP32-S3, 1.54inch 240x240 ST7789, 262K colors, dual mics)
+// ---------------------------------------------------------
+#define DEFAULT_DISP_TYPE           DISP_TYPE_ST7789V
+#define DEFAULT_TFT_DISPLAY_WIDTH   240
+#define DEFAULT_TFT_DISPLAY_HEIGHT  240
+
+// 240x240 panel: no column/row offset needed
+#define TFT_STATIC_WIDTH_OFFSET 0
+#define TFT_STATIC_HEIGHT_OFFSET 0
+
+#define DISP_COLOR_BITS_24          0x66
+#define DEFAULT_GAMMA_CURVE         0
+#define DEFAULT_SPI_CLOCK           40000000
+#define TFT_INVERT_ROTATION         0
+#define TFT_INVERT_ROTATION1        1
+#define TFT_RGB_BGR                 0x00
+
+#define USE_TOUCH	TOUCH_TYPE_NONE
+
+// Waveshare ESP32-S3-LCD-1.54 LCD pinout (see schematic)
+#define PIN_NUM_MISO -1		// SPI MISO (not connected)
+#define PIN_NUM_MOSI 39		// SPI MOSI
+#define PIN_NUM_CLK  38		// SPI CLOCK pin
+#define PIN_NUM_CS   21		// Display CS pin
+#define PIN_NUM_DC   45		// Display command/data pin
+#define PIN_NUM_TCS  -1		// Touch screen CS pin (not used)
+
+#define PIN_NUM_RST   40	// GPIO used for RESET control
+#define PIN_NUM_BCKL  46	// GPIO used for backlight control
+#define PIN_BCKL_ON   1     // GPIO value for backlight ON
+#define PIN_BCKL_OFF  0     // GPIO value for backlight OFF
+// ---------------------------------------------------------
+
 #else
 
 // Configuration for other boards, set the correct values for the display used
@@ -224,8 +260,8 @@ extern int _height;
 extern uint8_t tft_disp_type;
 
 // ==== Spi device handles for display and touch screen =========
-extern spi_lobo_device_handle_t disp_spi;
-extern spi_lobo_device_handle_t ts_spi;
+extern spi_device_handle_t disp_spi;
+extern spi_device_handle_t ts_spi;
 
 // ##############################################################
 

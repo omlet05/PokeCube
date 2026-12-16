@@ -6,7 +6,10 @@
 #include "esp_gatts_api.h"
 #include "esp_bt_main.h"
 
-#define SPI_BUS TFT_HSPI_HOST
+#include "driver/spi_master.h"
+#include "esp_adc/adc_oneshot.h"
+
+#define SPI_BUS SPI2_HOST
 
 #define GATTS_TABLE_TAG "PGPEMU"
 
@@ -38,12 +41,39 @@
 #define ADV_CONFIG_FLAG             (1 << 0)
 #define SCAN_RSP_CONFIG_FLAG        (1 << 1)
 
+#if CONFIG_EXAMPLE_DISPLAY_TYPE == 4
+// Waveshare ESP32-S3-LCD-1.54: only the BOOT button (GPIO0) is available,
+// no user LED and no second button on this board.
+#define GPIO_INPUT_IO_0 0
+#define GPIO_INPUT_IO_1 -1
+#define GPIO_OUTPUT_IO -1
+#else
+// TTGO T-Display
 #define GPIO_INPUT_IO_0 0
 #define GPIO_INPUT_IO_1 35
 #define GPIO_OUTPUT_IO 4
+#endif
+
+#if GPIO_INPUT_IO_1 >= 0
 #define GPIO_INPUT_PIN_SEL (1ULL<<GPIO_INPUT_IO_0) | (1ULL<<GPIO_INPUT_IO_1)
+#else
+#define GPIO_INPUT_PIN_SEL (1ULL<<GPIO_INPUT_IO_0)
+#endif
+#if GPIO_OUTPUT_IO >= 0
 #define GPIO_OUTPUT_PIN_SEL (1ULL<<GPIO_OUTPUT_IO)
+#else
+#define GPIO_OUTPUT_PIN_SEL 0
+#endif
 #define ESP_INTR_FLAG_DEFAULT 0
+
+// Battery voltage sense ADC channel (through a voltage divider on the board)
+#if CONFIG_EXAMPLE_DISPLAY_TYPE == 4
+// Waveshare ESP32-S3-LCD-1.54: battery sense on GPIO9 = ADC1_CH8
+#define BATTERY_ADC_CHANNEL ADC_CHANNEL_8
+#else
+// TTGO T-Display: battery sense on GPIO7 = ADC1_CH6
+#define BATTERY_ADC_CHANNEL ADC_CHANNEL_6
+#endif
 
 #define PATTERN_STOP_START 204
 #define PATTERN_STOP_SUCCES 135
@@ -70,7 +100,10 @@
 #define RD_BUF_SIZE (BUF_SIZE)
 
 // Define which spi bus to use TFT_VSPI_HOST or TFT_HSPI_HOST
-#define SPI_BUS TFT_HSPI_HOST
+#include "driver/spi_master.h"
+#include "esp_adc/adc_oneshot.h"
+
+#define SPI_BUS SPI2_HOST
 
 #define EX_UART_NUM UART_NUM_0
 
