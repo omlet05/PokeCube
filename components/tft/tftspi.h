@@ -140,9 +140,10 @@
 #define DEFAULT_TFT_DISPLAY_WIDTH   240
 #define DEFAULT_TFT_DISPLAY_HEIGHT  240
 
-// 240x240 panel: no column/row offset needed
+// 240x240 panel on ST7789 (240x320 GRAM): row offset 80 in portrait,
+// column offset 80 in landscape (handled by TFT_STATIC_X/Y_OFFSET swap)
 #define TFT_STATIC_WIDTH_OFFSET 0
-#define TFT_STATIC_HEIGHT_OFFSET 0
+#define TFT_STATIC_HEIGHT_OFFSET 80
 
 #define DISP_COLOR_BITS_24          0x66
 #define DEFAULT_GAMMA_CURVE         0

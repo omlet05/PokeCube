@@ -1303,7 +1303,7 @@ void configure_gpio() {
     //create a queue to handle gpio event from isr
     gpio_evt_queue = xQueueCreate(10, sizeof (uint32_t));
     //start gpio task
-    xTaskCreate(gpio_task, "gpio_task", 2048, NULL, 10, NULL);
+    xTaskCreate(gpio_task, "gpio_task", 8192, NULL, 10, NULL);
 
     gpio_install_isr_service(ESP_INTR_FLAG_DEFAULT);
     //hook isr handler for specific gpio pin
@@ -1751,6 +1751,10 @@ void app_main() {
 	
 	// Set device
 	set_device(device);
+	ESP_LOGI(GATTS_TABLE_TAG, "keys loaded: key[0..3]=%02x%02x%02x%02x blob[0..3]=%02x%02x%02x%02x mac=%02x:%02x:%02x:%02x:%02x:%02x",
+		DEVICE_KEY[0], DEVICE_KEY[1], DEVICE_KEY[2], DEVICE_KEY[3],
+		BLOB[0], BLOB[1], BLOB[2], BLOB[3],
+		MAC[0], MAC[1], MAC[2], MAC[3], MAC[4], MAC[5]);
 
     // Draw
     init_display();
@@ -1810,9 +1814,9 @@ void app_main() {
     button_queue = xQueueCreate(10, sizeof ( int));
 
     //Create a task to handler UART event from ISR
-    xTaskCreate(uart_event_task, "uart_event_task", 2048, NULL, 12, NULL);
+    xTaskCreate(uart_event_task, "uart_event_task", 8192, NULL, 12, NULL);
 
-    xTaskCreate(auto_button_task, "auto_button_task", 2048, NULL, 12, NULL);
+    xTaskCreate(auto_button_task, "auto_button_task", 8192, NULL, 12, NULL);
 
     ESP_ERROR_CHECK(esp_bt_controller_mem_release(ESP_BT_MODE_CLASSIC_BT));
 
@@ -1890,7 +1894,7 @@ void app_main() {
     }
     
     if (xHandleMainTask == NULL) {
-        xTaskCreate(main_task, "main_task", 2048, NULL, 12, &xHandleMainTask);
+        xTaskCreate(main_task, "main_task", 8192, NULL, 12, &xHandleMainTask);
     }
     
     display_clean();
