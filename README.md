@@ -81,7 +81,7 @@ Device-specific pin configuration lives in [components/tft/tftspi.h](components/
 - The existing GUI adapts automatically to 240x240 (it uses `_width`/`_height`).
 
 ### Companion app compatibility (pgpemu)
-This port implements the **control GATT service** of the [shortcuts/pgpemu](https://github.com/shortcuts/pgpemu) project, so its Android companion app can connect and manage the device:
+This port implements the **control GATT service** of the [pgpemu](https://pgpemu.shrtcts.fr/index.html) project ([shortcuts/pgpemu](https://github.com/shortcuts/pgpemu) on GitHub), so its Android companion app can connect and manage the device:
 
 - Service `bbe87709-5b89-4433-ab7f-8b8eef0d8e40` (advertised in the scan response so the app's scan filter finds it)
 - Command char `...41` (write, request = `[opcode][payload]`), response char `...42` (indicate, `[status][opcode][payload]`), event char `...43` (notify, `[seq][type][slot]`)

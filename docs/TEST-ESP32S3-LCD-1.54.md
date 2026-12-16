@@ -46,7 +46,7 @@ Then the 240x240 screen lights up (backlight GPIO46) with the GUI (pokeball / st
 - pairing stuck => forget the device on the phone (stale bond), keep USB plugged, retry
 
 ## 6. Companion app (shortcuts/pgpemu)
-- Flash, then open the companion app from https://github.com/shortcuts/pgpemu — the board appears in the scan (control service UUID advertised in the scan response).
+- Flash, then open the companion app from [pgpemu.shrtcts.fr](https://pgpemu.shrtcts.fr/index.html) / [github.com/shortcuts/pgpemu](https://github.com/shortcuts/pgpemu) — the board appears in the scan (control service UUID advertised in the scan response).
 - Connect: the app runs GET_DEVICE_INFO / GET_GLOBAL_SETTINGS / GET_LED_STATE / GET_BATTERY / GET_CLIENT_SUMMARY / diagnostics (runtime stats, task list, client states as UTF-8 text).
 - Settings (max connections up to 6, autospin, catch mode, LED, log level) persist in NVS across reboots.
 - FORGET_PAIRINGS clears all BLE bonds on the device.
