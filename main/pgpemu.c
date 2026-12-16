@@ -1402,11 +1402,28 @@ static void draw_menu(void) {
         TFT_print(buf, vx, y + 4);
         y += 17;
     }
-    // scroll indicator
-    if (M_COUNT > MENU_VISIBLE) {
+    // scroll indicator (top-right only; bottom is the hint bar)
+    if (M_COUNT > MENU_VISIBLE && first > 0) {
         _fg = col;
-        if (first > 0) TFT_print((char*)"^", _width - 12, 6);
-        if (first + MENU_VISIBLE < M_COUNT) TFT_print((char*)"v", _width - 12, _height - 16);
+        TFT_print((char*)"^", _width - 12, 6);
+    }
+    // navigation hint bar: buttons are on the right side of the board
+    int hy = _height - 13;
+    TFT_drawFastHLine(4, hy - 3, _width - 8, col);
+    _fg = col;
+    if (!menu_edit) {
+        TFT_fillTriangle(8, hy + 7, 18, hy + 7, 13, hy, col);                              // up arrow
+        TFT_print((char*)"PWR", 22, hy);
+        TFT_fillTriangle(_width / 2, hy, _width / 2 + 10, hy, _width / 2 + 5, hy + 7, col); // down arrow
+        TFT_print((char*)"PLUS", _width / 2 + 14, hy);
+        TFT_fillCircle(_width - 46, hy + 4, 4, col);
+        TFT_print((char*)"OK", _width - 38, hy);
+    } else {
+        TFT_fillTriangle(8, hy + 3, 16, hy, 16, hy + 6, col);                                // left arrow
+        TFT_fillTriangle(22, hy, 22, hy + 6, 30, hy + 3, col);                               // right arrow
+        TFT_print((char*)"PWR/PLUS", 34, hy);
+        TFT_fillCircle(_width - 62, hy + 4, 4, col);
+        TFT_print((char*)"OK=save", _width - 54, hy);
     }
     _bg = TFT_WHITE;
 }
@@ -2122,19 +2139,23 @@ void draw_status() {
         TFT_print(str, ((dispWin.x2 - dispWin.x1) / 2) - (TFT_getStringWidth(str) / 2), (dispWin.y2 - dispWin.y1) / 2 - (TFT_getfontheight() / 2));
         return;
     } else if (display_state == 1) {
-        // Ready state
-        if (display_state_ready != charging) {
-            display_clean_status();
-            display_state_ready = charging;
-        }
+        // Ready state — clear the bottom strip every redraw so the countdown never smears
+        display_clean_status();
+        display_state_ready = charging;
         char outbuf[16];
+        TFT_setFont(DETAIL_FONT, NULL);
+        int base_y = (_height - 14) - (TFT_getfontheight() / 2);
         if (charging == 1 || OPTION_USE_SLEEP == 0) {
             snprintf(outbuf, sizeof (outbuf), "Ready");
+            TFT_print(outbuf, (_width / 2) - (TFT_getStringWidth(outbuf) / 2), base_y);
         } else {
-            snprintf(outbuf, sizeof (outbuf), "Ready %02d", current_time);
+            // countdown at bottom-left, "Ready" right next to it
+            snprintf(outbuf, sizeof (outbuf), "%02d", current_time);
+            TFT_print(outbuf, 4, base_y);
+            int rx = 4 + TFT_getStringWidth(outbuf) + 8;
+            snprintf(outbuf, sizeof (outbuf), "Ready");
+            TFT_print(outbuf, rx, base_y);
         }
-        TFT_setFont(DETAIL_FONT, NULL);
-        TFT_print(outbuf, (_width / 2) - (TFT_getStringWidth(outbuf) / 2), (_height - 14) - (TFT_getfontheight() / 2));
         return;
     } else if (display_state == 2) {
         // Connecting
