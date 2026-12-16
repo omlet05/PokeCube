@@ -1,0 +1,3 @@
+[submodule "suota-go-plus-modern"]
+	path = suota-go-plus-modern
+	url = git@github.com:omlet05/Suota-Go-Plus-Modern.git

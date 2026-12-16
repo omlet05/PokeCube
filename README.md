@@ -32,7 +32,10 @@ Original board (other branches): [LilyGO TTGO T-Display](https://aliexpress.com/
 No extra case or battery is needed for the Waveshare board: the enclosure and the 3.7V lithium battery (MX1.25 connector) are provided with it.
 
 ## Get started
-Use [Suota-Go-Plus](https://github.com/Jesus805/Suota-Go-Plus) to extract the keys from an original Pokémon GO Plus. Download and install the APK "Suota Go+ 1.0" from there and follow the instructions at the bottom. If you get an error at step 10, pair the device manually, then it works.
+Use Suota Go+ to extract the keys from an original Pokémon GO Plus:
+- Ready-to-install APK for **Android 17 (API 37)**: [Suota-Go-Plus-Modern releases](https://github.com/omlet05/Suota-Go-Plus-Modern/releases) (source included as the `suota-go-plus-modern` submodule of this repo; fork of [Jesus805/Suota-Go-Plus](https://github.com/Jesus805/Suota-Go-Plus), migrated to .NET MAUI).
+- Firmware `.img` files and the extracted keys JSON go to `Android/data/com.coderjesus.suota_pgp/files/SuotaPgp/` on the phone.
+- If you get an error at step 10, pair the device manually, then it works.
 
 Add the keys in `main/secrets.c` (copy `main/secrets.c.example` first — it is git-ignored, never commit your keys).
 
