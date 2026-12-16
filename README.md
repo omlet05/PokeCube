@@ -5,6 +5,8 @@ This project is a DIY clone of the Pokémon Go Plus device, designed to interact
 
 ![Waveshare ESP32-S3-LCD-1.54](Waveshare-ESP32-S3-LCD-1.54.jpg "Waveshare ESP32-S3-LCD-1.54")
 
+![Waveshare ESP32-S3-LCD-1.54 details (buttons, LCD, connectors)](Waveshare-ESP32-S3-LCD-1.54-details.jpg "ESP32-S3-LCD-1.54 details")
+
 ## Features
 This fork adds some features:
 
