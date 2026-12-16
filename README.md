@@ -1,7 +1,7 @@
 # Sulpog
-Pokemon GO Plus emulator using ESP32 with display (fork).
+Pokémon GO Plus emulator using ESP32 with display (fork).
 
-This project is a DIY clone of the Pokémon Go Plus device, designed to interact with the Pokémon Go app. It uses an ESP32 board as its core, leveraging its Bluetooth capabilities to communicate with the mobile game. 
+This project is a DIY clone of the classic **Pokémon GO Plus** accessory (not the "GO Plus +"), designed to interact with the Pokémon GO app. It uses an ESP32 board as its core, leveraging its Bluetooth capabilities to communicate with the mobile game.
 
 ![Waveshare ESP32-S3-LCD-1.54](Waveshare-ESP32-S3-LCD-1.54.jpg "Waveshare ESP32-S3-LCD-1.54")
 
@@ -18,71 +18,73 @@ This fork adds some features:
 * Stays on while charging
 * Setting: turn on/off display
 * Setting: change GUI color
-* Setting: toggle between multiple PGP secrets (hold 'display on/off' and press power button)
-
-## Known issues
-* ~~Battery will drain in sleep mode (unfortunately, you cannot turn the ESP32 off)~~
-* ~~Buttons on the 3D printed case are very fragile~~
+* Setting: toggle between multiple PGP secrets (hold the 'display on/off' button and press the power button)
 
 ## Requirements
-Below is a comprehensive list of the components needed to build your own Sulpog.
 
 ### Board
-The heart of the project, providing Bluetooth connectivity, processing power, and GPIO pins for interfacing with other components.
+The heart of the project, providing Bluetooth connectivity, processing power, and GPIO pins for interfacing with the other components.
 
-On branch `port/esp32s3-waveshare-1p54`: [Waveshare ESP32-S3-LCD-1.54](https://www.waveshare.com/esp32-s3-lcd-1.54.htm) (240x240 LCD, BLE 5, battery header).
-Original: [LilyGO TTGO T-Display with TFT Display](https://aliexpress.com/item/33048962331.html)
+**[Waveshare ESP32-S3-LCD-1.54](https://www.waveshare.com/esp32-s3-lcd-1.54.htm)** (branch `port/esp32s3-waveshare-1p54`) — ESP32-S3R8, 1.54" 240x240 ST7789 LCD (262K colors), dual microphones, 2.4GHz Wi-Fi + BLE 5, **case and 3.7V MX1.25 LiPo battery included**.
 
-### Case
-Although not an electronic component, a custom-designed 3D printed case can house the ESP32 and other components.
+Original board (other branches): [LilyGO TTGO T-Display](https://aliexpress.com/item/33048962331.html) — for that board you also need a 3D printed case and a separate battery.
 
-[Large case, 852540 by Stevesch](https://www.thingiverse.com/thing:4183337)
-
-@rhuba8324 has developed an improved version of the case for the TTGO T-Display, addressing some known issues. This includes the following improvements:
-
-* This case has been revised to better withstand the USB-C cable being pulled out and accommodates T-Displays with screens in slightly different positions.
-* A slot for a switch button has been added to the case.
-* The buttons have been reinforced to prevent them from breaking easily during use.
-
-[Alternative case by @rhuba8324](https://www.printables.com/model/817468-ttgo-t-display-cases)
-
-### Battery
-A battery such as MakerFocus 4pcs 3.7V Lithium Rechargeable Battery JST1.25 Connector 2pin, 952540 3.7V 1000mAh Battery with Protection Board and Insulated Rubber Tape Compatible with ESP32 Development Board.
-
-[MakerFocus 3.7V Lithium Rechargeable Battery](https://www.amazon.com/dp/B07CXNQ3ZR/ref=cm_sw_em_r_mt_dp_U_0XovEbVB7EPGM)
+No extra case or battery is needed for the Waveshare board: the enclosure and the 3.7V lithium battery (MX1.25 connector) are provided with it.
 
 ## Get started
-Use [Suota-Go-Plus](https://github.com/Jesus805/Suota-Go-Plus) to extract the keys. Download and install the APK Suota Go+ 1.0 from there and follow the instructions at the bottom. If you get an error at step 10, pair the device manually, then it works.
+Use [Suota-Go-Plus](https://github.com/Jesus805/Suota-Go-Plus) to extract the keys from an original Pokémon GO Plus. Download and install the APK "Suota Go+ 1.0" from there and follow the instructions at the bottom. If you get an error at step 10, pair the device manually, then it works.
 
-Add the keys in [main/secrets.c](main/secrets.c).
+Add the keys in `main/secrets.c` (copy `main/secrets.c.example` first — it is git-ignored, never commit your keys).
 
-Install [ESP-IDF](https://docs.espressif.com/projects/esp-idf/en/release-v4.3/esp32/get-started/index.html) and use version 4.3. Newer versions are not tested and might not work correctly.
+### ESP-IDF version
+- Branch `port/esp32s3-waveshare-1p54` (Waveshare ESP32-S3-LCD-1.54): **ESP-IDF v5.x** (tested with v5.3.2).
+- Original branches (TTGO T-Display): ESP-IDF v4.3 as documented above.
 
-I will not explain here how to build and flash, as it is documented in the guide above.
-
-Run command to get a config file.
+### Build & flash (ESP32-S3 port)
+```bash
+. ~/esp-idf-v5.3.2/export.sh        # or your ESP-IDF v5 install
+idf.py set-target esp32s3          # applies sdkconfig.defaults.esp32s3 (display type 4, 16MB flash, 8MB PSRAM)
+idf.py build
+# put the board in bootloader mode: hold BOOT (GPIO0), press RESET, release BOOT
+idf.py -p /dev/ttyACM0 flash monitor
 ```
-idf menuconfig
-```
 
-The TTGO T-Display should be selected by default. To change it, select 'TFT_display_configuration', then 'Select predefined display configuration' and choose the device you have. You can now build and flash the software.
+Device-specific pin configuration lives in [components/tft/tftspi.h](components/tft/tftspi.h) (profile `EXAMPLE_DISPLAY_TYPE == 4`) and [main/pgpemu.h](main/pgpemu.h).
 
-Device specific configuration can be changed in [components/tft/tftspi.h](components/tft/tftspi.h).
+### Waveshare ESP32-S3-LCD-1.54 pinout used
+| Function | GPIO |
+|---|---|
+| LCD (ST7789 240x240 SPI) | CS=21, DC=45, RST=40, MOSI=39, SCK=38, backlight=46 |
+| Buttons | PLUS=4 (GUI color), PWR=5 (display on/off, hold at boot to switch PGP profile), BOOT=0 (bootloader) |
+| Battery sense (MX1.25 LiPo, 1/2 divider) | GPIO1 = ADC1_CH0 |
 
-## Commands
+### Main changes of the ESP32-S3 port
+- ESP-IDF v5 build (CMake `idf_component_register`), target `esp32s3` via `sdkconfig.defaults.esp32s3`.
+- SPI: the legacy "lobo" driver (direct register access, incompatible with S3) is replaced by the standard ESP-IDF `spi_master` driver (chunked DMA transfers) in `components/tft/tftspi.c`.
+- New display profile `EXAMPLE_DISPLAY_TYPE4` (240x240, row offset 80) in `components/tft/tftspi.h`.
+- Bluetooth: Bluedroid (`CONFIG_BT_BLUEDROID_ENABLED=y`) with BLE 4.2 features enabled; pairing fixed for Android 15+ (accept security requests, drop stale bonds, only request encryption when not bonded).
+- Battery read on GPIO1 via the `esp_adc` oneshot API (12-bit scaled to the 10-bit thresholds).
+- The existing GUI adapts automatically to 240x240 (it uses `_width`/`_height`).
+
+### Notes
+- Keep the USB cable plugged in while testing: on battery alone the device deep-sleeps after 60s without a connection (by design). While USB is connected, charging is detected and the device stays on.
+- If pairing ever gets stuck ("pairing in progress" in Pokémon GO): forget "Pokemon GO Plus" in the phone's Bluetooth settings (a stale bond blocks re-pairing on Android 16+), then pair again.
+- See [docs/TEST-ESP32S3-LCD-1.54.md](docs/TEST-ESP32S3-LCD-1.54.md) for the hardware test checklist.
+
+## Commands (original ESP-IDF 4.3 flow)
 Build
 ```
-idf build
+idf.py build
 ```
 
 Flash
 ```
-idf -b 115200 -p <PORT> flash
+idf.py -b 115200 -p <PORT> flash
 ```
 
 Monitor
 ```
-idf monitor -p <PORT>
+idf.py monitor -p <PORT>
 ```
 
 ## Links
@@ -113,35 +115,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-
-## Portage ESP32-S3 — Waveshare ESP32-S3-LCD-1.54 (240x240)
-
-Une branche `port/esp32s3-waveshare-1p54` porte le projet sur la carte
-**Waveshare ESP32-S3-LCD-1.54** (ESP32-S3, écran 1.54" 240x240 ST7789, 262K couleurs,
-2 micros, Wi-Fi 2.4GHz + BLE 5) avec **ESP-IDF v5.x** (testé avec v5.3.2).
-
-### Changements principaux
-- Build ESP-IDF v5 (CMake `idf_component_register`), cible `esp32s3` via `sdkconfig.defaults.esp32s3`.
-- Pilote SPI : le driver « lobo » (accès direct aux registres, incompatible S3) est remplacé
-  par le driver `spi_master` standard d'ESP-IDF (transferts DMA par blocs) dans `components/tft/tftspi.c`.
-- Nouveau profil d'affichage `EXAMPLE_DISPLAY_TYPE4` (240x240, offsets 0) dans `components/tft/tftspi.h` :
-  - LCD : CS=GPIO21, DC=GPIO45, RST=GPIO40, MOSI=GPIO39, SCK=GPIO38, rétroéclairage=GPIO46
-  - Boutons : PLUS=GPIO4 (couleur GUI), PWR=GPIO5 (display on/off, switch profil au boot) ; BOOT=GPIO0 réservé au bootloader. Pas de LED utilisateur.
-  - Batterie : mesure ADC sur **GPIO1 (ADC1_CH0)** via le pont diviseur 1/2 (x2) de la carte, API `esp_adc` oneshot (lecture 12 bits ramenée en 10 bits)
-- BT : pile Bluedroid (`CONFIG_BT_BLUEDROID_ENABLED=y`) avec features BLE 4.2 activées.
-- La GUI existante s'adapte automatiquement car elle utilise `_width`/`_height` (240x240 ici).
-
-### Build
-```bash
-. ~/esp-idf-v5.3.2/export.sh   # ou votre installation ESP-IDF v5
-idf.py set-target esp32s3      # applique sdkconfig.defaults.esp32s3 (display type 4)
-idf.py build
-idf.py flash monitor
-```
-
-### Notes
-- Renseigner vos clés dans `main/secrets.c` (extraction via Suota-Go-Plus, voir plus haut).
-- Boutons : **PLUS (GPIO4)** change la couleur de la GUI, **PWR (GPIO5)** allume/éteint l'écran
-  et, maintenu au boot, change de profil PGP (comme sur le TTGO T-Display).

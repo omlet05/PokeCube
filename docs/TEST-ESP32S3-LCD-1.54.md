@@ -1,41 +1,46 @@
-# Flash & test sur Waveshare ESP32-S3-LCD-1.54 (sku 33869)
+# Flash & test on Waveshare ESP32-S3-LCD-1.54 (sku 33869)
 
-## 1. Prérequis
-- ESP-IDF v5.3.x installé (`. ~/esp-idf-v5.3.2/export.sh`)
-- Clés PGP renseignées dans `main/secrets.c` (extraction Suota-Go-Plus d'un vrai GO Plus)
+## 1. Prerequisites
+- ESP-IDF v5.3.x installed (`. ~/esp-idf-v5.3.2/export.sh`)
+- PGP keys filled in `main/secrets.c` (extracted with Suota-Go-Plus from a real GO Plus)
+- Board powered over USB-C (on battery alone it deep-sleeps after 60s without a connection)
 
 ## 2. Build + flash
 ```bash
 cd Sulpog
 git checkout port/esp32s3-waveshare-1p54
-idf.py set-target esp32s3      # sdkconfig.defaults.esp32s3 -> display type 4, flash 16MB
+idf.py set-target esp32s3      # sdkconfig.defaults.esp32s3 -> display type 4, 16MB flash
 idf.py build
-# mettre la carte en mode bootloader : maintenir BOOT (GPIO0), appuyer sur RESET, relâcher BOOT
+# enter bootloader mode: hold BOOT (GPIO0), press RESET, release BOOT
 idf.py -p /dev/ttyACM0 flash monitor
 ```
 
-## 3. Logs attendus au boot (moniteur série)
+## 3. Expected boot logs (serial monitor)
 ```
-SPI: display device added to spi bus (2)
+SPI: display device added to spi bus (1)
 SPI: display init...
 SPI: Done
+PGPEMU: keys loaded: key[0..3]=... blob[0..3]=... mac=...
 GPIO: Initialising button..
-GATTS_TABLE_TAG: ... advertising start ...
+PGPEMU: ... advertising start successfully
 ```
-Puis l'écran 240x240 s'allume (rétro GPIO46) avec la GUI (pokeball / stats / timer / batterie).
+Then the 240x240 screen lights up (backlight GPIO46) with the GUI (pokeball / stats / timer / battery).
 
-## 4. Checklist de test
-- [ ] Écran blanc puis GUI affichée, pas d'écran noir/garbouillé
-      - si noir : vérifier rétroéclairage GPIO46, sinon baisser DEFAULT_SPI_CLOCK (40MHz -> 26MHz dans tftspi.h)
-      - si couleurs bizarres : essayer TFT_RGB_BGR 0x08
-- [ ] Bouton PLUS (GPIO4) : change la couleur de la GUI
-- [ ] Bouton PWR (GPIO5) : éteint/rallume l'écran ; maintenu au boot = switch de profil PGP
-- [ ] Batterie MX1.25 : icône batterie en haut à droite = pourcentage cohérent (~3.7V = ~50-60%)
-      - USB branché : lecture > BATTERY_MAX+BATTERY_OFFSET => "charging", pas de deep sleep
-- [ ] Appairage BLE avec Pokémon GO : le téléphone voit "Pokemon GO Plus"
-- [ ] Bouton central virtuel : émulé automatiquement (auto_button_task) ou via l'app
+## 4. Test checklist
+- [ ] Screen shows the GUI (no black/garbled screen)
+      - if black: check backlight GPIO46, else lower DEFAULT_SPI_CLOCK (40MHz -> 26MHz in tftspi.h)
+      - if colors are wrong: try TFT_RGB_BGR 0x08
+- [ ] PLUS button (GPIO4): changes the GUI color
+- [ ] PWR button (GPIO5): display on/off; held at boot = switch PGP profile
+- [ ] MX1.25 battery: battery icon top-right shows a sane percentage (~3.7V = ~50-60%)
+      - USB plugged: reading > BATTERY_MAX+BATTERY_OFFSET => "charging", no deep sleep
+- [ ] BLE pairing with Pokémon GO: the phone sees "Pokemon GO Plus"
+      - on Android 16+: if pairing gets stuck, forget "Pokemon GO Plus" in the phone's
+        Bluetooth settings (stale bond), then pair again
+- [ ] Virtual center button: emulated automatically (auto_button_task)
 
-## 5. Dépannage
-- `assert failed` au boot sur SPI => mauvais port ou brochage, vérifier CS=21/DC=45/RST=40
-- deep sleep immédiat => batterie < seuil ou `charging` mal détecté (ajuster BATTERY_MIN/MAX)
-- BLE n'advertise pas => vérifier CONFIG_BT_BLUEDROID_ENABLED=y et BLE_42_FEATURES_SUPPORTED=y dans sdkconfig
+## 5. Troubleshooting
+- `assert failed` at boot on SPI => wrong port or wiring, check CS=21/DC=45/RST=40
+- immediate deep sleep => battery below threshold or `charging` misdetected (adjust BATTERY_MIN/MAX in main/pgpemu.h)
+- BLE not advertising => check CONFIG_BT_BLUEDROID_ENABLED=y and CONFIG_BT_BLE_42_FEATURES_SUPPORTED=y in sdkconfig
+- pairing stuck => forget the device on the phone (stale bond), keep USB plugged, retry
