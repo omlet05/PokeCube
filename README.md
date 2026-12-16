@@ -7,27 +7,15 @@ This project is a DIY clone of the classic **Pokémon GO Plus** accessory (not t
 
 ![Waveshare ESP32-S3-LCD-1.54 details (buttons, LCD, connectors)](Waveshare-ESP32-S3-LCD-1.54-details.jpg "ESP32-S3-LCD-1.54 details")
 
-### Board layout — the circled numbers on the image above
+### Board layout — buttons used by the emulator (circled numbers on the image above)
 
-| № | Board part | GPIO / action in this firmware |
-|---|------------|-------------------------------|
-| 1 | ESP32-S3R8 module (back side) | main MCU, 16 MB flash + 8 MB PSRAM |
-| 2 | USB-UART bridge chip | USB serial / flashing |
-| 3 | NS4150B audio amplifier | speaker output (⑯) |
-| 4 | ES8311 audio codec | speaker + microphones |
-| 5 | ES7210 battery charge/management | LiPo charge via ⑬, battery level on GPIO1 (ADC) |
-| 6 | QMI8658 6-axis IMU | motion sensing (unused by the emulator) |
-| 7 | power / charging circuitry | BAT_EN latch on GPIO2 |
-| **8** | **PLUS button** | **GPIO4** — short press: settings overlay 5 s; long press: cycle GUI color; in Pokémon GO: the GO Plus button (spin/catch) |
-| **9** | **PWR button** | **GPIO5** — short press: cycle backlight `3→2→1→0→screen off`; long press ≥1.2 s: screen on/off; ≥4 s: power off (battery latch); hold at boot: switch PGP profile |
-| **10** | **BOOT button** | **GPIO0** — hold + reset = bootloader/download mode (flashing); otherwise unused |
-| 11 | MIC1 / MIC2 (dual microphones) | audio input (unused by the emulator) |
-| 12 | TF card slot | external storage (unused by the emulator) |
-| 13 | USB Type-C port | power + charging + flashing/debug |
-| 14 | MX1.25 battery header (BAT) | 3.7 V LiPo, charge + discharge |
-| 15 | LCD FPC connector | 1.54" 240×240 ST7789 (CS=21, DC=45, RST=40, MOSI=39, SCK=38, backlight=46) |
-| 16 | MX1.25 speaker header (SPK) | audio output (unused by the emulator) |
-| 17 | display FPC (back side) | same LCD panel |
+Only the three buttons are used; the other numbered parts (MCU ①, audio ③④⑯, IMU ⑥, mics ⑪, TF ⑫, Type-C ⑬, battery ⑭, LCD ⑮⑰, speaker…) are not used by the emulator.
+
+| № | Button | GPIO | Action in this firmware |
+|---|--------|------|--------------------------|
+| **8** | **PLUS** | **GPIO4** | In Pokémon GO: the GO Plus button (spin PokéStop / throw ball). Short press: settings overlay on the LCD for 5 s; long press: cycle GUI color |
+| **9** | **PWR** | **GPIO5** | Short press: cycle LCD backlight `3→2→1→0 (off)→screen off`, then back on; long press ≥1.2 s: screen on/off; ≥4 s: power off (battery latch); hold at boot + reset: switch PGP profile |
+| **10** | **BOOT** | **GPIO0** | Hold + reset = bootloader/download mode (flashing); otherwise unused |
 
 ## Features
 This fork adds some features:
