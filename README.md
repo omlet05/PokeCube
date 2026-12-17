@@ -116,6 +116,26 @@ This port implements the **control GATT service** of the [pgpemu](https://pgpemu
 - Command char `...41` (write, request = `[opcode][payload]`), response char `...42` (indicate, `[status][opcode][payload]`), event char `...43` (notify, `[seq][type][slot]`)
 - Supported: HELP, GET/SET global settings (persisted in NVS), GET_DEVICE_INFO, GET_RUNTIME_STATS / GET_TASK_LIST / GET_CLIENT_STATES (UTF-8 text reports), GET_CLIENT_SUMMARY, GET_BATTERY, GET_LED_STATE, ADVERTISE_START/STOP, SET_MAX_CONNECTIONS, autospin/autocatch toggles, SET_CATCH_MODE, SET_LOG_LEVEL, FORGET_PAIRINGS, RESTART. OTA/provisioning return proper error codes.
 
+### Touch screen menu (ESP32-S3-**Touch**-LCD-1.54 only)
+On the **Touch** variant of the board (capacitive **CST816** controller on I2C:
+`TP_SCL=GPIO41`, `TP_SDA=GPIO42`, address `0x15`), the settings menu can also be
+driven **by finger** — the three physical buttons keep working in parallel:
+
+| Gesture | Action |
+|---|---|
+| Tap anywhere (menu closed) | open the settings menu (like PLUS short press) |
+| Tap a row | select that row |
+| Tap the selected row | activate it (enter edit / execute action) |
+| While editing: tap left third / right third | value −1 / value +1 |
+| While editing: tap the middle | confirm & save |
+| Tap the title area or the bottom bar | back / exit menu |
+
+The firmware **probes the CST816 on I2C at boot**: on the plain
+ESP32-S3-**LCD**-1.54 (no touch panel) it simply logs "no touch controller" and
+everything keeps working with the buttons only — same firmware binary for both
+boards. Menu rows are 19 px tall (10 visible rows) so they are easy to hit with
+a finger.
+
 ### Notes
 - On battery, press the PWR button once to power on (the firmware latches BAT_EN/GPIO2, so the board keeps running when USB is unplugged). On battery alone the device still deep-sleeps after 60s without a connection (by design); while USB is connected, charging is detected and the device stays on.
 - If pairing ever gets stuck ("pairing in progress" in Pokémon GO): forget "Pokemon GO Plus" in the phone's Bluetooth settings (a stale bond blocks re-pairing on Android 16+), then pair again.

@@ -27,6 +27,7 @@ void draw_settings_overlay(void);
 uint32_t calculate_battery(void);
 #include "pgp-cert.h"
 #include "secrets.h"
+#include "touch.h"
 #include "esp_gatt_common_api.h"
 
 #include "tftspi.h"
@@ -76,6 +77,18 @@ static int8_t  menu_index = 0;
 static uint8_t menu_edit = 0;
 static int     menu_edit_value = 0;
 static uint8_t menu_refresh = 1;
+// touch panel (CST816 on the Waveshare ESP32-S3-Touch-LCD-1.54); probed at
+// boot - when absent (plain LCD-1.54 board) everything keeps working with
+// the physical buttons only.
+static uint8_t touch_available = 0;
+static uint8_t touch_prev_down = 0;
+static int64_t touch_last_us = 0;
+static int     menu_first_row = 0; // first visible row, set by draw_menu (touch hit-testing)
+
+// menu row geometry (shared by draw_menu and touch hit-testing)
+#define MENU_Y0      28
+#define MENU_ROWH    19
+#define MENU_VISIBLE 10
 
 // Battery protection thresholds (LiPo): warn below 3.50V, cut the load below
 // 3.25V sustained — deep discharge is what damages/swells the cell.
@@ -1356,7 +1369,6 @@ static void menu_back(void) {
     menu_refresh = 1;
 }
 
-#define MENU_VISIBLE 11
 static void draw_menu(void) {
     color_t col = colors[font_color];
     color_t white = {255, 255, 255};
@@ -1372,21 +1384,22 @@ static void draw_menu(void) {
     int first = menu_index - MENU_VISIBLE / 2;
     if (first < 0) first = 0;
     if (first > M_COUNT - MENU_VISIBLE) first = M_COUNT - MENU_VISIBLE;
+    menu_first_row = first;
 
     char buf[32];
-    int y = 28;
+    int y = MENU_Y0;
     for (int i = 0; i < MENU_VISIBLE && (first + i) < M_COUNT; i++) {
         int row = first + i;
         int sel = (row == menu_index);
         if (sel) {
-            TFT_fillRect(4, y, _width - 8, 16, col);
+            TFT_fillRect(4, y, _width - 8, MENU_ROWH - 1, col);
             _fg = white;
             _bg = col;
         } else {
             _fg = col;
             _bg = TFT_WHITE;
         }
-        TFT_print((char*)menu_labels[row], 8, y + 4);
+        TFT_print((char*)menu_labels[row], 8, y + 5);
         if (row >= M_POWEROFF) {
             buf[0] = 0;
         } else if (sel && menu_edit) {
@@ -1399,8 +1412,8 @@ static void draw_menu(void) {
         }
         int vx = _width - 8 - TFT_getStringWidth(buf);
         if (vx < 8 + TFT_getStringWidth((char*)menu_labels[row]) + 6) vx = 8 + TFT_getStringWidth((char*)menu_labels[row]) + 6;
-        TFT_print(buf, vx, y + 4);
-        y += 17;
+        TFT_print(buf, vx, y + 5);
+        y += MENU_ROWH;
     }
     // scroll indicator (top-right only; bottom is the hint bar)
     if (M_COUNT > MENU_VISIBLE && first > 0) {
@@ -1426,6 +1439,76 @@ static void draw_menu(void) {
         TFT_print((char*)"OK=save", _width - 54, hy);
     }
     _bg = TFT_WHITE;
+}
+
+// =============================================================================
+// TOUCH PANEL (CST816, Waveshare ESP32-S3-Touch-LCD-1.54)
+//  menu closed : any tap opens the settings menu (like PLUS short press)
+//  menu open   : tap a row = select it; tap the selected row = activate
+//                (enter edit / execute action); while editing, tap the left
+//                third = value-1, right third = value+1, middle = confirm.
+//                Tap the title area or the bottom hint bar = back / exit.
+//  The three physical buttons keep working exactly as before, in parallel.
+// =============================================================================
+static void touch_handle(int x, int y)
+{
+    if (!menu_on) {
+        menu_open();
+        return;
+    }
+    // title area or bottom hint bar -> back / exit menu
+    if (y < MENU_Y0 || y >= _height - 16) {
+        menu_back();
+        return;
+    }
+    int idx = (y - MENU_Y0) / MENU_ROWH;
+    if (idx < 0 || idx >= MENU_VISIBLE) return;
+    int row = menu_first_row + idx;
+    if (row < 0 || row >= M_COUNT) return;
+
+    if (row != menu_index) {
+        if (menu_edit) menu_edit = 0; // switching row cancels the current edit
+        menu_index = (int8_t)row;
+        menu_refresh = 1;
+        return;
+    }
+    // tap on the already-selected row
+    if (!menu_edit) {
+        menu_activate(); // enter edit mode / execute action row
+        return;
+    }
+    // editing: left third = value-1, right third = value+1, middle = confirm
+    if (x < _width / 3) {
+        menu_prev();
+    } else if (x > (2 * _width) / 3) {
+        menu_next();
+    } else {
+        menu_activate(); // confirm & save the edited value
+    }
+}
+
+static void touch_task(void *arg)
+{
+    int x = 0, y = 0;
+    ESP_LOGI("TOUCH", "[touch task start] available=%d", touch_available);
+    while (1) {
+        vTaskDelay(pdMS_TO_TICKS(40));
+        if (!touch_available || screen_on != 1) {
+            touch_prev_down = 0;
+            continue;
+        }
+        int down = touch_poll(&x, &y) ? 1 : 0;
+        if (down && !touch_prev_down) {
+            // press edge, with a small debounce so one tap = one action
+            int64_t now = esp_timer_get_time();
+            if (now - touch_last_us > 250000) {
+                touch_last_us = now;
+                ESP_LOGI("TOUCH", "tap at %d,%d (menu_on=%d)", x, y, menu_on);
+                touch_handle(x, y);
+            }
+        }
+        touch_prev_down = (uint8_t)down;
+    }
 }
 
 static void auto_button_task(void *pvParameters) {
@@ -1748,6 +1831,9 @@ void configure_gpio() {
     gpio_evt_queue = xQueueCreate(10, sizeof (uint32_t));
     //start gpio task
     xTaskCreate(gpio_task, "gpio_task", 8192, NULL, 10, NULL);
+    if (touch_available) {
+        xTaskCreate(touch_task, "touch_task", 4096, NULL, 10, NULL);
+    }
 
     gpio_install_isr_service(ESP_INTR_FLAG_DEFAULT);
     //hook isr handler for specific gpio pin
@@ -2363,6 +2449,11 @@ void app_main() {
 
     // Draw
     init_display();
+
+    // Touch panel (CST816, Touch-LCD-1.54). Probed on I2C: when the board has
+    // no touch controller (plain LCD-1.54) this simply logs and the physical
+    // buttons keep working alone.
+    touch_available = touch_init() ? 1 : 0;
 #if PIN_NUM_BCKL > 0 && BACKLIGHT_USE_PWM
     backlight_init(); // LEDC PWM on the backlight pin, applies backlight_level from NVS
 #endif
