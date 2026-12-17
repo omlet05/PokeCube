@@ -136,13 +136,16 @@ driven **by finger** — the three physical buttons keep working in parallel:
 +--------------------------------------------------+  y=0
 |                     MENU                         |  <- tap here = back / exit
 +--------------------------------------------------+  y=24
-| Backlight                                  3     |  | Max conn                                     2   |   | LED                                         on   |    | Autospin                                    off  |     } rows (19 px each)
-| Autocatch                                   off  |     } tap = select,
-| Log level                                   3    |     } tap selected row = activate
-| Advertise                                   on   |    /
-| PGP profile                                 0    |   /
-| GUI color                                   1    |  /
-| Screensaver                                30s   |  /  y=28 .. y=218
+| Backlight                                  3     |
+| Max conn                                     2   |
+| LED                                         on   |
+| Autospin                                    off  |  rows: 19 px each, y=28..218
+| Autocatch                                   off  |  tap a row = select it
+| Log level                                   3    |  tap the selected row = activate
+| Advertise                                   on   |  (enter edit / execute action)
+| PGP profile                                 0    |
+| GUI color                                   1    |
+| Screensaver                                30s   |
 +--------------------------------------------------+
 |  PWR ^        PLUS v        OK = save            |  <- bottom bar: tap = back / exit
 +--------------------------------------------------+  y=227..240
