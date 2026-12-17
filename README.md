@@ -144,6 +144,18 @@ https://github.com/yohanes/pgpemu
 ESP32 TFT Display library\
 https://github.com/loboris/ESP32_TFT_library
 
+## Credits & thanks
+- **[yohanes](https://github.com/yohanes)** — original [pgpemu](https://github.com/yohanes/pgpemu) ESP32 Pokémon GO Plus emulator.
+- **[tristannottelman](https://github.com/tristannottelman)** — [Sulpog](https://github.com/tristannottelman/Sulpog), the fork this project is based on.
+- **[loboris](https://github.com/loboris)** — ESP32 TFT display library.
+- **[shortcuts/pgpemu](https://github.com/shortcuts/pgpemu)** — companion app / control GATT service spec.
+- **[Jesus805](https://github.com/Jesus805)** + **[tinyhack](https://tinyhack.com/2018/11/21/reverse-engineering-pokemon-go-plus/)** — Pokémon GO Plus reverse engineering and [Suota-Go-Plus](https://github.com/Jesus805/Suota-Go-Plus) key-extraction app (see the `suota-go-plus-modern` submodule for the Android 17 fork).
+- **[Waveshare](https://www.waveshare.com)** — ESP32-S3-LCD-1.54 board.
+- **[omlet05](https://github.com/omlet05)** — ESP32-S3 Waveshare port (this branch `port/esp32s3-waveshare-1p54`): on-screen menus, battery management, display profiles.
+
+## AI assistance & testing
+This project was developed **with AI assistance (Mistral Vibe)**. The companion app ([Suota Go+ Modern](https://github.com/omlet05/Suota-Go-Plus-Modern)) was tested end-to-end on **two phones** — a **Google Pixel 10 Pro XL (Android 17 beta)** and a **Redmi Note 7 (Android 12)** — and with a **real Pokémon GO Plus**: SUOTA patch, Device Key + Blob extraction (keys now in `main/secrets.c`, git-ignored) and firmware restore were all verified on real hardware.
+
 ## License
 
 MIT License
