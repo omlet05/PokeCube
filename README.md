@@ -130,6 +130,38 @@ driven **by finger** — the three physical buttons keep working in parallel:
 | While editing: tap the middle | confirm & save |
 | Tap the title area or the bottom bar | back / exit menu |
 
+### Touch navigation diagram (240x240 screen)
+
+```
++--------------------------------------------------+  y=0
+|                     MENU                         |  <- tap here = back / exit
++--------------------------------------------------+  y=24
+| Backlight                                  3     |  | Max conn                                     2   |   | LED                                         on   |    | Autospin                                    off  |     } rows (19 px each)
+| Autocatch                                   off  |     } tap = select,
+| Log level                                   3    |     } tap selected row = activate
+| Advertise                                   on   |    /
+| PGP profile                                 0    |   /
+| GUI color                                   1    |  /
+| Screensaver                                30s   |  /  y=28 .. y=218
++--------------------------------------------------+
+|  PWR ^        PLUS v        OK = save            |  <- bottom bar: tap = back / exit
++--------------------------------------------------+  y=227..240
+
+While EDITING a value (row highlighted, value shown as <...>):
+
++--------------------------------------------------+
+| Backlight                                 <2>    |
++---------------+---------------+------------------+
+|  tap here     |  tap here     |  tap here        |
+|  value -1     |  confirm/save |  value +1        |
+|  (x < 80)     |  (80..160)    |  (x > 160)       |
++---------------+---------------+------------------+
+
+Menu closed: any tap on the screen opens the menu.
+Physical buttons (PLUS / PWR / BOOT) keep working exactly as before,
+in parallel with touch.
+```
+
 The firmware **probes the CST816 on I2C at boot**: on the plain
 ESP32-S3-**LCD**-1.54 (no touch panel) it simply logs "no touch controller" and
 everything keeps working with the buttons only — same firmware binary for both
