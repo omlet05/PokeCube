@@ -1,8 +1,10 @@
-# Sulpog
+# PokéCube
+
+![PokéCube logo](docs/assets/pokecube-logo.svg)
 
 Pokémon GO Plus emulator for the **Waveshare ESP32-S3-Touch-LCD-1.54** (fork).
 
-Sulpog is a DIY clone of the classic **Pokémon GO Plus** accessory (not the "GO Plus +"). It uses an ESP32-S3 board's Bluetooth LE to talk to the Pokémon GO app on your phone, and its 1.54" 240x240 touch screen as a full on-device user interface: live statistics, a session clock, battery gauge, and a complete settings menu you can drive entirely with your finger.
+PokéCube is a DIY clone of the classic **Pokémon GO Plus** accessory (not the "GO Plus +"). It uses an ESP32-S3 board's Bluetooth LE to talk to the Pokémon GO app on your phone, and its 1.54" 240x240 touch screen as a full on-device user interface: live statistics, a session clock, battery gauge, and a complete settings menu you can drive entirely with your finger.
 
 This README is a practical mini user guide for the current firmware (branch `port/esp32s3-waveshare-1p54`).
 
@@ -61,7 +63,7 @@ The Home screen is the dashboard. Its layout depends on the connection state:
 
 ```
 +--------------------------------------------------+
-| Ready                                    P0      |  status (left) + PGP profile (right)
+| PokeCube                                  P0      |  fixed title + PGP profile
 +--------------------------------------------------+
 |  CAUGHT        FLED        STOPS                 |  session statistics
 |    12           3            45                  |
@@ -70,14 +72,16 @@ The Home screen is the dashboard. Its layout depends on the connection state:
 |              Tap for settings                    |  hint (Ready state)
 |                                                  |
 |                                                  |
-| 60s                                     [bat] 82%|  sleep countdown (left) + battery (right)
+| 60s              Ready                [bat] 82%|  countdown + state + battery
 +--------------------------------------------------+
 ```
 
-- **Top bar**: connection state (`Sulpog` / `Ready` / `Connecting` / `Connected`) on the left, active PGP profile (`P0`…`P5`) on the right.
-- **Statistics**: three columns — CAUGHT, FLED (seen but fled), STOPS (spun) — redrawn only when a value changes.
-- **Session clock**: while **Connected**, a `MM:SS` session countdown appears in the center under a `SESSION` label (it starts at `60:00` when the connection opens; when it reaches `00:00` the device writes its stats to NVS and restarts). Ready and Connecting never show a stale clock. Each 1 Hz tick rewrites **only the five fixed-width glyph cells** of the digits (background + new pixels in one transaction) — there is no full-screen or central white erase flash.
-- **Bottom bar**: on the left, the Ready inactivity sleep countdown (`60s`…), or `USB` while charging; on the right, the battery percentage and icon, with `CHG` while charging or a red `LOW` warning below 3.50 V.
+- **Top bar**: the fixed ASCII title **`PokeCube`** is always shown on the left in **Classic, Pokedex, GB Red-Blue and GBC**, in Ready/`Pret`, Connecting/`Connexion`, Connected/`Connecte`, and the no-keys state. Only Pokedex adds the drawn Poké Ball beside it. Ready/Pret and the other connection states are never drawn over this title. The active PGP profile (`P0`…`P5`) remains on the right.
+- **Statistics**: three columns — CAUGHT, FLED (fled), STOPS (spun) — redrawn only when a value revision changes.
+- **Session clock**: while **Connected**, a `MM:SS` session countdown appears in the center under a `SESSION` label (it starts at `60:00` on a real transition into Connected; when it reaches `00:00` the device requests a restart only after a checked lifetime flush succeeds; a failed/busy/timed-out flush aborts that attempt with a warning and a later tick can retry, and only a successful check is followed by the final UI-settings flush and restart). Duplicate Connected publications do not reset it. Ready and Connecting never show a stale clock. Each 1 Hz tick rewrites **only the five fixed-width glyph cells** of the digits (background + new pixels in one transaction) — there is no full-screen or central white erase flash and no periodic NVS write.
+- **Bottom bar**: the left region contains the Ready inactivity sleep countdown (`60s`…), or `USB` while charging; the **center region shows the connection state** (`Ready`/`Pret`, `Connecting`/`Connexion`, or `Connected`/`Connecte`) without touching the logo/title; the right region contains the battery percentage and icon, with `CHG` while charging or a `LOW` warning below 3.50 V. These three regions redraw independently.
+
+The diagram shows the **Classic** theme. In the default **Pokedex** theme the same layout gains a red header bar (with a drawn Poké Ball logo + the same fixed `PokeCube` title on the left) and a red footer bar, a pale cyan gridded background, navy text and yellow separators — see **Themes** in §4. Stat values of five digits and up fall back to the smaller font instead of truncating.
 
 **Tap anywhere on the Home screen to open Settings.**
 
@@ -85,11 +89,11 @@ The Home screen is the dashboard. Its layout depends on the connection state:
 
 ## 4. The Settings list
 
-The Settings menu has **17 rows**, shown **6 at a time** (30 px each) with a page indicator and touch scroll buttons:
+The Settings menu has **18 rows**, shown **6 at a time** (30 px rows, 29 px fill) with a page indicator and touch scroll buttons:
 
 ```
 +--------------------------------------------------+
-| SETTINGS                              1-6/17     |
+| SETTINGS                              1-6/18     |
 +--------------------------------------------------+
 | Backlight                                    3   |
 | Max conn                                     1   |
@@ -100,40 +104,54 @@ The Settings menu has **17 rows**, shown **6 at a time** (30 px each) with a pag
 |                                                  |
 |     [   ^   ]   [   Back   ]   [   v   ]         |
 +--------------------------------------------------+
-  ^ / v scroll through all 17 rows.
+  ^ / v scroll through all 18 rows.
   One tap on a row directly opens its editor or action.
   Back exits to Home. The title and empty space are inert.
 ```
 
 **One tap on a row directly opens its editor or action** — there is no select-then-confirm-two-taps sequence. Navigation back is via **explicit Back buttons only** (the drawn `Back` rectangles); large invisible touch strips are deliberately not used, because they caused accidental exits.
 
-### The 17 rows, in order
+**Flicker-free (regional) navigation**: moving the selection repaints **only the old and new 30 px rows (29 px fill)**; when the visible page changes, **only the list region and the small page indicator** are redrawn — the title, separator and `^ / Back / v` buttons keep their pixels. A settings publication from the companion app or BTC repaints **only the list value rows**, and coalesces with a simultaneous page/selection change instead of repainting static chrome. Ordinary touch/button activity resets idle timers but does not itself request a full frame. Full repaints are reserved for real layer transitions (open/close, list ↔ editor ↔ confirm) and whole-layer changes such as language, theme or color, so scrolling through the 18 rows never scintillates.
+
+### The 18 rows, in order
 
 | # | Row | Kind | Values | Default | Notes |
 |---|-----|------|--------|---------|-------|
 | 1 | **Backlight** | value | 0–3 (0 = screen off) | 3 | Live preview; OK saves, Back restores (see §5) |
-| 2 | **Max conn** | value | 1–6 | 1 | Maximum BLE connections |
+| 2 | **Max conn** | value | 1–4 | 1 | Maximum simultaneous BLE connections |
 | 3 | **LED** | value | on / off | on | GO Plus LED |
-| 4 | **Autospin** | value | on / off | off | Auto-spin PokéStops |
-| 5 | **Autocatch** | value | on / off | off | Auto-catch Pokémon |
-| 6 | **Log level** | value | 0–7 | 2 | Verbosity of the serial log |
+| 4 | **Autospin** | value | on / off | on | Auto-spin PokéStops for the active phone profile |
+| 5 | **Autocatch** | value | off / all / new only | all | Auto-catch mode for the active phone profile |
+| 6 | **Log level** | value | 1–3 | 2 | 1 = debug, 2 = info, 3 = verbose |
 | 7 | **Advertise** | value | on / off | on | BLE advertising |
-| 8 | **PGP profile** | value | 0–5 | 0 | Secrets slot; changing it reboots the device |
-| 9 | **GUI color** | value | 9 colors | 0 | Accent color of the UI |
-| 10 | **Language** | value | English / Francais | English | Persisted in NVS (see §8) |
-| 11 | **Screensaver** | value | off / 10s / 30s / 60s / 2min | 30s | Inactivity screen-off while connected |
-| 12 | **Menu timeout** | value | off / 10s / 30s / 60s / 2min | 30s | See below |
-| 13 | **Auto lock** | value | on / off | off | Lock on sleep so wake is locked (see §7) |
-| 14 | **Lock screen** | action | — | — | Locks immediately; `n/a` without touch panel |
-| 15 | **Power off** | action | — | — | Asks for confirmation |
-| 16 | **Restart** | action | — | — | Asks for confirmation |
-| 17 | **Exit** | action | — | — | Closes the menu, back to Home |
+| 8 | **PGP profile** | value | 0–5 | 0 | Secrets slot; changing it reboots the device. **Empty slots (no keys) are skipped** in the editor and can never be applied — see §10 |
+| 9 | **GUI color** | value | 9 colors | 0 | Accent color of the UI; secondary accent (stat values, session clock) in the Pokédex theme |
+| 10 | **Theme** | value | Classic / Pokedex / GB Red-Blue / GBC | Pokedex | Persisted in NVS (`theme`); one full redraw on change (see below) |
+| 11 | **Language** | value | English / Francais | English | Persisted in NVS (see §8) |
+| 12 | **Screensaver** | value | off / 10s / 30s / 60s / 2min | 30s | Inactivity screen-off while connected |
+| 13 | **Menu timeout** | value | off / 10s / 30s / 60s / 2min | 30s | See below |
+| 14 | **Auto lock** | value | on / off | off | Lock on sleep so wake is locked (see §7) |
+| 15 | **Lock screen** | action | — | — | Locks immediately; `n/a` without touch panel |
+| 16 | **Power off** | action | — | — | Asks for confirmation |
+| 17 | **Restart** | action | — | — | Asks for confirmation |
+| 18 | **Exit** | action | — | — | Closes the menu, back to Home |
 
-All value rows wrap around at both ends of their range. Settings are **persisted in NVS** and survive reboots and power cycles.
+All value rows wrap around at both ends of their range. Settings are **persisted in NVS** once committed; UI-owned changes use a coalescing writer. Intentional restart is gated by the checked lifetime flush and aborts on failure/timeout, while power-off/deep-sleep attempts the flush and continues its safety action with a warning. See the complete persistence matrix and power-loss boundary in §8.
 
 ### Menu timeout
 
 **Menu timeout** (default **30 s**, choices **off / 10s / 30s / 60s / 2min**) is a safety net: if the menu is left untouched, the firmware **returns to Home and safely cancels whatever was in progress** — an open editor (a Backlight live preview is reverted to the saved level) or a pending Power off / Restart confirmation. Any touch or button press resets the timer, so active use keeps the menu open indefinitely; setting it to `off` disables the timeout.
+
+### Themes (Classic / Pokédex / GB Red-Blue / GBC)
+
+**Settings → Theme** selects the visual theme among **four** choices: **Pokedex** (the default when the NVS `theme` key is missing, e.g. after a fresh flash or erase), **Classic**, **GB Red-Blue** and **GBC**. The choice is persisted in NVS (`theme`, values 0–3; older 0/1 values stay valid). Changing it queues the per-key save and triggers **one full redraw** of the current layer — every layer is repainted in the new colors as it is entered, while the fixed `PokeCube` Home title remains present in all four.
+
+- **Pokedex** (default): signature **red header/footer bars**, a **pale cyan** screen with a **subtle 16 px grid**, **dark navy** text, and **yellow** secondary accents (separators, the unlock progress fill). The Home header carries a **locally drawn Poké Ball logo** plus the ASCII **`PokeCube`** title (TFT primitives only — no external or copyrighted image assets), and the boot splash shows a large drawn Poké Ball with the same title. The lock screen keeps its live icon stats and gains a red footer bar under the early-release hint.
+- **GB Red-Blue**: a **Game Boy DMG / Pokémon Red-Blue** retro look — a **light DMG green** gridded screen with **dark green** text, **Pokémon Red** header/footer bars and selected rows, and **Pokémon Blue** secondary accents (separators, unlock progress). White text on the red bars keeps everything readable.
+- **GBC**: a **Game Boy Color** retro palette — a **dark indigo** gridded screen (boot-screen vibe) with **soft white** text, **magenta** header/footer bars and selected rows, and **gold** secondary accents. This is the only dark theme, so it is unmistakable.
+- **Classic**: the original white background with the GUI-color foreground and no added chrome. Its palette is preserved; the fixed `PokeCube` title and independent bottom connection status are the intentional branding/layout exceptions to the old top-status text.
+- The theme applies consistently to **Home, the Settings list/editor/confirmation, the companion-app overlay, the lock screen and the boot splash**. Every regional (dirty) redraw fills with the **active theme background/foreground** (bar-aware, grid-restoring), so no white flashes or stale pixels appear in any theme.
+- **GUI color stays meaningful**: it colors the secondary accents — the live stat values on Home and the lock screen and the session clock — while text and chrome use the theme palette. On the dark GBC theme the GUI color is automatically lifted toward white so it stays readable.
 
 ---
 
@@ -157,11 +175,13 @@ Tapping a value row opens a dedicated edit screen with large **− / OK / +** bu
 
 **Backlight is special: it previews live.** Every − / + press (touch or physical button) changes the actual backlight duty immediately so you can see the result, but **nothing is saved yet**:
 
-- **OK** saves the new level to NVS and returns to the list.
+- **OK** queues the new level for its per-key NVS commit and returns to the list; the log says `commit not confirmed` until the writer's completion record exists. Restart flushes it only after the checked lifetime flush succeeds; power-off/deep-sleep paths attempt the flush but continue their safety action with a warning on failure.
 - **Back** (or PWR long, or the menu timeout) **restores the previously saved level** — the preview is simply discarded.
 - Level **0** (screen off) keeps the **last visible preview** on screen until you press **OK**, so the editor can never disappear before you confirm; OK then really turns the screen off.
 
 Other value rows show the hint `OK = save` and apply only on OK.
+
+Stepping a value with **− / +** (touch or physical buttons) repaints **only the value and hint regions** of the editor — the row label, title, Back and −/OK/+ buttons are not redrawn, so value scrolling is flicker-free as well. The Backlight **live preview** still applies to the hardware duty on every step; only the screen repaint is regional.
 
 ---
 
@@ -183,7 +203,8 @@ Other value rows show the hint `OK = save` and apply only on OK.
 ```
 
 - **NO**, the top-right **Back** button, or PWR long = cancel, back to the list.
-- **YES** = execute (Power off releases the battery latch; Restart reboots).
+- **YES / Restart** first waits for the BTC checked lifetime flush. Queue failure, an already-pending flush, an NVS failure, or timeout **aborts the restart** with a clear warning and returns to the list; only success is followed by the final UI-settings flush and `esp_restart()`.
+- **YES / Power off** still releases the battery latch for safety even if the checked lifetime flush fails or times out, but logs an explicit possible-loss warning for pending lifetime stats.
 
 **Lock screen** and **Exit** act immediately, with no confirmation.
 
@@ -195,11 +216,12 @@ Select **Settings → Lock screen** to block accidental input (pocket, bag…):
 
 ```
 +--------------------------------------------------+
-|                     SULPOG                       |
-|                                                  |
+|    (O)          ->           (p)                 |  icons, no text labels
+|     12           3             45                |  caught / fled / stops (live)
++--------------------------------------------------+
 |                  SCREEN LOCKED                   |
 |                                                  |
-|                 Touch + hold 3 s                 |
+|                 Touch + hold 2 s                 |
 |                anywhere to unlock                |
 |                                                  |
 |             [#############-------------]         |
@@ -209,24 +231,65 @@ Select **Settings → Lock screen** to block accidental input (pocket, bag…):
 +--------------------------------------------------+
 ```
 
-- **Unlocking requires one continuous 3-second touch anywhere on the screen.** A progress bar and percentage fill while you hold; **releasing early cancels and resets the bar**. A short tap does nothing.
+- **Live stats on the lock screen**: the top row shows the **same three session values as Home** — **caught**, **fled** (the published fled counter) and **pokestops** — in three equal columns, using **language-neutral icons instead of text labels**: a **Poké Ball** `(O)` = caught, a **right/motion arrow** `->` = fled, a **map pin** `(p)` = stops. The numeric value sits below each icon. Every full lock redraw includes the icons.
+- **Live update while locked**: when a stat changes while the screen is locked (and connected), only the **top stats band** (the icon/value row above the separator) is repainted — the title, instructions, progress bar and hint keep their pixels, so there is **no full-screen white flash**.
+- **Unlocking requires one continuous 2-second touch anywhere on the screen.** A progress bar and percentage fill while you hold; **releasing early cancels and resets the bar**. A short tap does nothing.
 - While locked, normal touch actions and the PLUS/PWR shortcuts are ignored. PWR can only wake the panel; holding it ≥ 4 s still powers off safely. On a lock wake, a **nonzero saved backlight level is preserved**, while a **saved level of 0 wakes at the visible default 3 and persists it** (you cannot wake to an invisible level-0 backlight).
 - The lock is **retained in RTC memory across Ready deep sleep**, so it is still active after wake. An intentional **Power off clears it**.
+- **Every boot/deep-sleep wake requires an observed finger release before touch input is accepted.** A finger already held across the wake cannot open the UI or start the 2 s unlock hold; release it, then make a fresh continuous press.
 - This is an accidental-input lock, **not an authentication boundary**.
 - On a board **without a working touch panel**, the row shows `n/a` and any retained lock is cleared at boot, so the device can never become unusable.
 
 ### Auto lock
 
-**Auto lock** (default **off**) automates this: when enabled, the firmware locks the screen **just before any sleep** — both the Screensaver timeout and the Ready inactivity deep sleep — so that **waking the device lands on the lock screen** instead of an unprotected Home screen. Unlock with the same continuous 3 s hold.
+**Auto lock** (default **off**) automates this: when enabled, the firmware locks the screen **just before any sleep** — both the Screensaver timeout and the Ready inactivity deep sleep — so that **waking the device lands on the lock screen** instead of an unprotected Home screen. Unlock with the same continuous 2 s hold.
 
 ---
 
-## 8. Language
+## 8. Language and UI persistence
 
-**Settings → Language** offers **English / Francais** (default **English**), persisted in **NVS** (`lang`) so it survives reboots.
+### Language
+
+**Settings → Language** offers **English / Francais** (default **English**), persisted in **NVS** (`lang`) so it survives reboots. The fixed Home title remains the ASCII `PokeCube` in both languages; bottom status uses `Ready`/`Pret`, `Connecting`/`Connexion`, and `Connected`/`Connecte`.
 
 - The embedded fonts are **ASCII-only**, so French device text intentionally avoids accents (`Luminosite`, `Veille`, `Eteindre`, `Verrouillage`…).
 - **Serial logs always remain in English**, whatever the UI language, to keep diagnostics unambiguous.
+
+### Persistence matrix
+
+| Value | Persistent representation | Reload, validation, and write behavior |
+|---|---|---|
+| **Backlight level** | NVS namespace `storage`, key `backlight`; 0–3, default 3 | Missing/invalid values fall back to 3. Normal changes use the deferred UI writer. The editor preview and `screen_on` are RAM-only; every exceptional saved-level 0 → visible-level 3 wake (PWR, two-tap, or lock) queues the new level. |
+| **GUI color** | `storage` / `font_color`; 0–8 with the current nine-color table, default 0 | Missing/out-of-range values fall back to 0; changes use the deferred UI writer. |
+| **PGP profile slot** | `storage` / `device`; 0–5, default 0 | Invalid values fall back to 0, then the existing empty-slot safety selects the first configured slot if needed. Boot fallback and boot-time PWR slot changes write synchronously. A menu slot change restarts only after the checked lifetime flush and final UI write; on abort it restores the prior RAM profile/menu and queues the old snapshot and advertising restart, without claiming those queued actions completed. Key material itself is not stored in this UI key. |
+| **Language** | `storage` / `lang`; 0=English, 1=Francais | Missing/invalid values fall back to English; changes use the deferred UI writer. |
+| **Theme** | `storage` / `theme`; 0=Classic, 1=Pokedex, 2=GB Red-Blue, 3=GBC | Missing/invalid values fall back to Pokedex (1); all four valid values reload unchanged. |
+| **Screensaver policy** | `storage` / `screensaver`; exactly 0, 10, 30, 60, or 120 seconds, default 30 | Non-option values fall back to 30 rather than being truncated or used as an arbitrary timeout. The remaining countdown (`screensaver`) is RAM-only. |
+| **Menu timeout policy** | `storage` / `menu_to`; the same five options, default 30 | Non-option values fall back to 30. The idle counter (`menu_idle`) is RAM-only. |
+| **Auto-lock policy** | `storage` / `auto_lock`; 0=off, 1=on, default off | Missing/invalid values fall back to off. This policy is distinct from the actual locked bit below. |
+| **Max connections, LED, log level, Advertise** | Control-module NVS namespace `ctrl`, blob `settings` fields `max_connections`, `led_enabled`, `log_level`, `adv_enabled` | The control module validates/clamps its frozen ranges and commits on the BTC workqueue, not in the LCD render/input task. Advertise is desired policy; actual radio state is RAM/BTC state. |
+| **Per-phone Autospin and Autocatch** | Profile-module namespace `pgp_dev`, per-BDA key, two-byte settings blob | Loaded lazily when that phone profile connects; missing records use the frozen defaults (Autospin on, Autocatch all), and invalid catch modes use the default. Setters commit on BTC. No active phone profile means the UI cannot apply these rows. |
+| **Session clock and Ready countdown** | **Intentionally RAM-only** (`minute`, `second`, `current_time`) | Legacy NVS keys `minute` and `second` are ignored and no longer written. The session starts at 60:00 on boot/a real Connected transition; Ready uses the fixed 60 s `waiting_time`. Duplicate Connected events do not reset the session. |
+| **Actual screen-lock state** | **Intentionally RTC-only**, `RTC_NOINIT_ATTR` magic + value; not an NVS setting | Retained across Ready deep sleep/wake, cleared by intentional power off or full power loss, and cleared at boot if touch is unavailable. Auto-lock **policy** persists separately in NVS. The 2 s hold progress is RAM-only. |
+| **Connection/menu/edit/confirm state and backlight preview** | **Intentionally RAM-only** | These are session/UI state, not settings to reload. Only OK applies an edited value; Back/timeout discards a backlight preview. |
+| **Session and lifetime statistics** | Session snapshot is RAM-only; lifetime totals belong to their per-BDA modules | Legacy global counter keys are not mapped to a phone BDA. Stat revisions dirty only the numeric regions. UI restart/sleep waits on BTC use `lifetime_stats_flush_all_checked()` and publish its Boolean result with the existing completion serial, so “ran” is not treated as “NVS succeeded.” |
+
+### Commit barriers and power-loss boundary
+
+- At boot, `nvs_read()` applies defaults first, validates every UI-owned key, and records which stored values are valid. A missing or invalid key is repaired individually on the next write; valid unchanged keys are not rewritten. The duplicate second `nvs_flash_init()` was removed.
+- Normal UI-owned changes capture the latest snapshot and overwrite a **one-entry queue** in a low-priority worker. A 75 ms coalescing delay collapses bursts; the worker writes **only missing, invalid, or changed keys**, calls `nvs_commit()` whenever it sets any key, logs one concise `NVS: committed seq=<n> keys=0x<mask>` line per successful actual commit, and uses up to three total attempts on failure. A mutex plus sequence numbers prevents an older worker item from overwriting a newer synchronous flush. Render/input tasks do not wait for flash. If worker creation fails, the logged fallback is synchronous so a setting is not silently dropped.
+- **UI restart is checked and abortable.** The BTC handler calls `lifetime_stats_flush_all_checked()` and stores its Boolean result before publishing the existing completion serial. The UI waits up to 1 s; queue failure, an already-pending request, a false checked result, or timeout aborts `esp_restart()` with a warning. Only success runs the final `nvs_write()` and restart. A profile-change abort restores the previous RAM profile/menu and queues the old settings snapshot and advertising restart; those queued actions are not claimed committed or active.
+- **Sleep/power actions remain safety-critical.** Power off, Ready deep sleep, and battery cutoff wait up to 100 ms for the same checked result. Failure/timeout logs an explicit possible-data-loss warning and the power action continues. `esp_register_shutdown_handler(nvs_write)` covers only UI-owned settings on `esp_restart()`; it is not a lifetime-flush completion channel. Deep sleep does not invoke restart handlers, so its explicit checked wait remains necessary.
+- Control/profile module settings keep their own BTC-serialized commits; they were not moved into the LCD worker. `menu_apply` now checks `control_set_setting_field()`: successful queuing logs `queued on BTC; NVS commit not confirmed`, while allocation/queue failure logs `queue failed; setting not applied or committed`. A later module-side NVS failure can still leave the RAM value applied, so the UI does not claim a committed status without a completion path.
+- **Boundary:** sudden power removal, a hardware reset button, or a crash cannot run a deferred commit or shutdown handler. The most recent uncommitted change can therefore be lost; wait for the worker during external-reset tests. Intentional restart aborts on an unsuccessful checked lifetime flush; intentional power-off/deep-sleep continues with a data-loss warning. RTC lock retention is deliberately deep-sleep-only, not power-cycle persistence.
+
+### Measurable redraw and I/O reductions
+
+- The connected 1 Hz path no longer performs the old whole-settings NVS commit every 10 s and no longer copies/sums the stats snapshot a second time; stats are revision-driven.
+- A periodic battery update previously sampled the 64-sample ADC in the tick and again in `draw_battery()` (128 samples). Regional updates now reuse one sample (64), and ADC noise that cannot change percent, gauge fill, CHG, or LOW does not repaint at all. USB plug/unplug dirties only countdown/battery regions.
+- A real Home connection transition repaints the 240×82 center band and the independent bottom countdown/connection regions instead of a 240×240 frame; at 240×240 those state regions total 24,600 pixels before any independent stats/battery update. Duplicate connection publications do nothing. The fixed title, profile, labels, and chrome stay untouched.
+- Menu value publications now repaint the 240×180 list region rather than the full frame, and coalesce with page/selection changes. Existing old/new-row, editor-value, lock-stat, lock-progress, grid, and bar restoration paths remain intact. Activity alone no longer sets `refresh_screen`.
+- BLE disconnect no longer performs a legacy UI NVS write. The companion overlay still redraws when its own BT/battery values or layer change (including connection and USB transitions), while a hide request for an already-hidden overlay no longer forces a Home repaint.
 
 ---
 
@@ -239,7 +302,7 @@ Select **Settings → Lock screen** to block accidental input (pocket, bag…):
                     v                                  |
 +---------+   tap a row   +-----------+   tap value row   +----------+
 |  HOME   |-------------->| SETTINGS  |------------------>|  EDITOR  |
-|         |               | 17 rows   |                   | -  OK  + |
+|         |               | 18 rows   |                   | -  OK  + |
 +---------+               +-----------+                   +----------+
      ^                         |  ^                             |
      |                         |  |                             |  OK = save
@@ -260,14 +323,17 @@ Select **Settings → Lock screen** to block accidental input (pocket, bag…):
      |                          |
      |                 tap "Lock screen" row
      |                          v
-     |                    +---------------+   continuous 3 s hold   +---------+
+     |                    +---------------+   continuous 2 s hold   +---------+
      |                    |  LOCK SCREEN  |------------------------>|  HOME   |
-     |                    | [#####---] 42%|      anywhere           +---------+
-     |                    +---------------+   (release early=cancel)
+     |                    | (O)  ->  (p)  |      anywhere           +---------+
+     |                    |  12   3   45  |   (release early=cancel)
+     |                    | [#####---] 42%|
+     |                    +---------------+
      |                          |
      +--------------------------+-------------------------------------------+
            any Back / Exit / menu timeout returns here, safely
 ```
+Lock-screen icons: `(O)` = caught (Poké Ball), `->` = fled (motion arrow), `(p)` = stops (map pin) — live values, see §7.
 
 Physical buttons work in parallel everywhere:
 
@@ -290,7 +356,18 @@ The firmware needs the device key and blob of a real Pokémon GO Plus, extracted
 - If you get an error at step 10, pair the device manually, then it works.
 - Copy the extracted keys into `main/secrets.c` (never commit it — see the warning in §2).
 
-These steps use the companion app and the **original** GO Plus firmware only; the Sulpog firmware itself and the SUOTA code are unchanged by this port's UI work.
+These steps use the companion app and the **original** GO Plus firmware only; the PokéCube firmware itself and the SUOTA code are unchanged by this port's UI work.
+
+### Empty PGP profile slots (P0–P5)
+
+`main/secrets.c` can hold up to **six** key slots (P0–P5), selected with `set_device(slot)`. A slot is **configured** only when its MAC, device key and blob all contain non-zero bytes; an all-zero slot is **empty**. The firmware detects this at boot by probing each slot (values are only compared against zero — **no key material or MAC is ever logged**) and applies it everywhere a profile is chosen:
+
+- **Boot fallback**: if the persisted NVS slot is empty (or out of range), the firmware automatically falls back to the **first configured slot** and persists it, so it never boots into an empty slot.
+- **PWR ≥ 2.5 s cycle**: skips empty slots (same detection as before, now shared with the menu).
+- **Settings → PGP profile editor**: −/+ navigation **skips empty slots** (they are never selectable), an empty slot would be labelled `Empty`/`Vide`, and **applying an empty slot is blocked** — no reboot into an empty profile is possible.
+- **No configured slot at all**: the firmware keeps the UI running but shows an explicit **`NO KEYS`** screen and **never starts BLE advertising** (and never programs a base MAC from an empty slot), so an empty MAC is never emitted over the air. Add keys to `main/secrets.c` and reboot to recover.
+
+> Detection limit: a *partially* filled slot (e.g. MAC present but key all-zero) is treated as not configured only when a field is entirely zero; authoritative per-field validation would require an interface provided by `secrets.c` itself (e.g. `bool secrets_slot_configured(uint8_t slot)`), which is intentionally not modified here.
 
 ---
 
@@ -300,17 +377,21 @@ These steps use the companion app and the **original** GO Plus firmware only; th
 - **PWR short press**: cycles the backlight `3 → 2 → 1 → 0 (off)`; pressing while off wakes at level 3. The level is persisted in NVS. Level 0 is a real off state — no invisible touch targets.
 - **PWR long (≥ 1.2 s)**: toggles the screen on/off immediately (in the menu it works as **Back**).
 - **PWR ≥ 4 s**: powers the board off by releasing the battery latch (on USB the board stays powered).
-- **Hold PWR ≥ 2.5 s while powering on**: switch to the next configured **PGP profile** (empty slots are skipped; a short press to power on does *not* switch profile).
+- **Hold PWR ≥ 2.5 s while powering on**: switch to the next configured **PGP profile** (empty slots are skipped; a short press to power on does *not* switch profile). Independently of this gesture, the boot itself already **falls back to the first configured slot** when the persisted one is empty (see §10).
 - **Ready inactivity deep sleep**: on battery, after **60 s** in the Ready state without input, the board deep-sleeps (the countdown shows in the bottom bar). Any touch or button resets it. **Connecting is sleep-proof** during pairing, and **USB charging keeps the device awake**.
 - **Wake**: a short PWR press wakes the board through `ext0` on GPIO5. If wake setup ever fails, the firmware stays awake rather than entering an unrecoverable sleep.
-- **Screensaver**: while connected, the screen turns off after the configured inactivity time (default 30 s). While the screen is off, **touch and PLUS are ignored — only PWR wakes it** (a finger held during wake-up is not turned into a phantom tap).
+- **Screensaver**: while connected, the screen turns off after the configured inactivity time (default 30 s). While the screen is off, **PLUS is ignored** and touch only listens for the **two-tap-to-wake** gesture (below); a finger held during wake-up is never turned into a phantom tap.
+- **Two-tap-to-wake** (touch variant only): when the LCD is off but the MCU is still running — **Screensaver** timeout or a **manual screen-off** (PWR backlight cycle / Backlight 0) — the firmware keeps polling the CST816S and wakes the panel on **two short taps**: each press must be **< 250 ms**, and the second press must start **≤ 400 ms after the first release**. The **first tap does nothing** (it never opens Settings or activates a control); the wake fires on the **second release** and goes through the same `ui_screen_on()` path as PWR, so the **saved backlight level** applies (a saved level of 0 wakes at the visible default 3). After the wake, a **real release followed by a fresh press** is required before any touch input is accepted (phantom suppression), so the wake taps themselves never reach the UI. **While screen-locked** (manual or auto lock), two-tap may light the panel on the lock screen but **never bypasses the continuous 2 s unlock hold**. **PWR behavior is unchanged.**
+- **Deep-sleep limitation**: the **Ready inactivity deep sleep** cannot use two-tap-to-wake — the MCU is asleep and the touch INT line (**GPIO48**) is **not an RTC wake source**, so **PWR (GPIO5) is still required** to wake from deep sleep. Two-tap only works for screen-off states where the MCU keeps running.
 - **Battery safety**: the onboard charger handles CC/CV and 4.2 V termination in hardware. Firmware adds a `LOW` warning below **3.50 V**, and if the cell stays below **3.25 V** while not charging, the board shows `BATT LOW` for 2 s, then cuts the battery latch to protect the cell.
 
 ---
 
 ## 12. Companion app
 
-This port implements the **control GATT service** of the [pgpemu](https://pgpemu.shrtcts.fr/index.html) project ([shortcuts/pgpemu](https://github.com/shortcuts/pgpemu)), so its Android companion app can connect and manage the device: GET/SET global settings (persisted in NVS), device info, runtime stats, battery, LED state, advertise start/stop, max connections, autospin/autocatch, log level, forget pairings, and restart. The service UUID `bbe87709-5b89-4433-ab7f-8b8eef0d8e40` is advertised in the scan response so the app can find the device. When a setting is changed from the app, a small overlay appears on screen for 5 s (suppressed while the **full menu** or the **lock screen** is open).
+This port implements the **control GATT service** of the [pgpemu](https://pgpemu.shrtcts.fr/index.html) project ([shortcuts/pgpemu](https://github.com/shortcuts/pgpemu)), so its Android companion app can connect and manage the device. It supports up to **four simultaneous phone profiles**, per-phone autospin/catch settings, session and lifetime counters, known-device rename/forget, event notifications, device info, battery, runtime stats, LED state, advertising control, log level and restart. The service UUID `bbe87709-5b89-4433-ab7f-8b8eef0d8e40` is advertised in the scan response so the app can find the device. Settings are persisted in NVS; secret device keys are never returned by the control service or written to logs. When a setting is changed from the app, a small overlay appears on screen for 5 s (suppressed while the **full menu** or the **lock screen** is open).
+
+**Safety behavior:** `RESET_CLIENT_STATES` is rejected with `BUSY` while a game link is active. `FORGET_PAIRINGS` first requires a successful response indication, then disconnects and drains every link before erasing pairings and restarting; a failed confirmation or a newly refused link leaves the pairings untouched. OTA/provisioning and crash-report decoding are not implemented by this port.
 
 ---
 
@@ -318,11 +399,11 @@ This port implements the **control GATT service** of the [pgpemu](https://pgpemu
 
 | Symptom | What to do |
 |---|---|
-| Board not visible in Bluetooth after a power cycle | It may be on an empty PGP profile. Power on with **PWR held ≥ 2.5 s** until the LCD shows profile 0 (the one with the real keys). |
+| Board not visible in Bluetooth after a power cycle | Check the boot log: `profile P<n> keys loaded` means a configured slot is active; `keys MISSING (advertising off)` means **no slot has keys** — advertising is intentionally off and the screen shows `NO KEYS`. Add keys to `main/secrets.c` and reboot. If a slot is empty, the boot already fell back to the first configured one (`profile P<n> has no keys; falling back to P<m>`), and the PGP profile editor cannot select empty slots. |
 | Pairing stuck ("pairing in progress" in Pokémon GO) | Forget "Pokemon GO Plus" in the phone's Bluetooth settings (a stale bond blocks re-pairing on Android 16+), then pair again. |
-| Screen is off and touch does nothing | That is normal: touch is ignored while the screen is off (including a finger held during wake-up, to prevent phantom actions). Press **PWR** to wake. |
-| Locked and a tap does not unlock | Keep **one finger down continuously for 3 s** anywhere; watch the progress bar. Releasing early resets it. |
-| Backlight preview "stuck" after leaving the editor | It is not saved: Back, PWR long, or the menu timeout all restore the saved level. Only **OK** saves. |
+| Screen is off and a single tap does nothing | That is normal: a single tap never wakes the panel. Use **two short taps** (< 250 ms each, second within 400 ms of the first release) on the touch variant, or press **PWR**. From **Ready deep sleep** only **PWR** works (GPIO48 is not an RTC wake source). A finger held during wake-up is ignored to prevent phantom actions. |
+| Locked and a tap does not unlock | Keep **one finger down continuously for 2 s** anywhere; watch the progress bar. Releasing early resets it. |
+| Backlight preview "stuck" after leaving the editor | It is not saved: Back, PWR long, or the menu timeout all restore the saved level. Only **OK** queues the new level; wait for the NVS completion record to confirm commitment. |
 | Menu keeps closing on its own | That is the **Menu timeout** (default 30 s). Raise it or set it to `off` in Settings. |
 | Lock screen row shows `n/a` | The board has no working touch panel (plain LCD-1.54); use the physical buttons. Any retained lock is cleared at boot on such boards. |
 | Battery drains fast / device sleeps mid-session | Ready deep sleep after 60 s is by design on battery; use USB charging to stay awake, and note Connecting never sleeps. |

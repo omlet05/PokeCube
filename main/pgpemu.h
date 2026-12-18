@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdbool.h>
 #include "esp_gap_ble_api.h"
 #include "esp_bt.h"
 #include "esp_gatts_api.h"
@@ -161,17 +162,29 @@ typedef struct {
     int prepare_len;
 } prepare_type_env_t;
 
-static prepare_type_env_t prepare_write_env;
-
 // Functions
 static int find_handle_index(uint16_t handle, uint16_t *handle_table, int count);
 static const char *char_name_from_handle(uint16_t handle);
-static void generate_first_challenge();
 static void gap_event_handler(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param);
 void pgp_prepare_write_event_env(esp_gatt_if_t gatts_if, prepare_type_env_t *prepare_write_env, esp_ble_gatts_cb_param_t *param);
-void handle_protocol(esp_gatt_if_t gatts_if, const uint8_t *prepare_buf, int datalen, int conn_id);
-void handle_led_notify_from_app(const uint8_t *buffer);
+esp_gatt_status_t handle_protocol(esp_gatt_if_t gatts_if, const uint8_t *prepare_buf, int datalen, uint16_t conn_id);
+esp_gatt_status_t handle_led_notify_from_app(esp_gatt_if_t gatts_if, uint16_t conn_id, const uint8_t *buffer, uint16_t len);
 void pgp_exec_write_event_env(esp_gatt_if_t gatts_if, prepare_type_env_t *prepare_write_env, esp_ble_gatts_cb_param_t *param);
+
+// BTC-task work dispatcher. UI tasks must use this for frozen profile APIs and
+// for advertising refreshes; the callback runs serialized with GATTS/GAP work.
+// The caller retains ownership of context when this returns false.
+bool pgp_post_btc(void (*func)(void *context), void *context);
+
+// Single advertising gate for the PGP profile. Also stops advertising when
+// keys are missing, adv_enabled is false, or the configured connection target
+// has been reached. Both functions are BTC-task only; Control and UI requests
+// reach them through pgp_post_btc() or a BTC callback.
+void pgp_start_advertising(void);
+void pgp_stop_advertising(void);
+// Actual completed radio state (not a desired state or a start-pending flag).
+// BTC-task only, like the GAP callback that updates it.
+bool pgp_advertising_active(void);
 static void gatts_profile_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_if, esp_ble_gatts_cb_param_t *param);
 static void gatts_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_if, esp_ble_gatts_cb_param_t *param);
 
