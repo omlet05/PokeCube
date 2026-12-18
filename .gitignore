@@ -12,3 +12,6 @@ sdkconfig_backup
 
 # Secrets PGP (cles extraites d'un vrai GO Plus) - ne jamais committer
 main/secrets.c
+
+# Fichiers temporaires locaux - ne jamais committer
+tmp/

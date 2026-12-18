@@ -9,8 +9,10 @@
 #include "esp_sleep.h"
 #include "aes/esp_aes.h"
 #include "driver/gpio.h"
+#include "driver/rtc_io.h"
 #include "driver/ledc.h"
 #include "esp_timer.h"
+#include "esp_attr.h"
 
 #include "esp_system.h"
 #include "esp_mac.h"
@@ -20,11 +22,18 @@
 #include "control.h"
 
 static void set_backlight(uint8_t on);
+static void set_backlight_level(uint8_t on, uint8_t level);
 void backlight_init(void);
 void ui_show_settings_overlay(void);
 void ui_hide_settings_overlay(void);
 void draw_settings_overlay(void);
+void draw_battery_critical(void);
 uint32_t calculate_battery(void);
+static void render_home(void);
+static void render_home_dynamic(uint8_t dirty, uint8_t battery_dirty);
+static void ui_set_refresh(void);
+static uint8_t ui_take_refresh(void);
+static void ui_clear_refresh(void);
 #include "pgp-cert.h"
 #include "secrets.h"
 #include "touch.h"
@@ -35,6 +44,7 @@ uint32_t calculate_battery(void);
 //#include "spiffs_vfs.h" //not needed
 #include <time.h>
 #include <unistd.h>
+#include <string.h>
 
 #include "nvs_flash.h"
 #include "nvs.h"
@@ -62,33 +72,86 @@ int8_t device = 0;
 
 uint8_t screensaver = 0;
 uint8_t screensaver_time = 30;
+uint8_t auto_lock_enabled = 0;
+uint8_t menu_timeout_time = 30;
+static uint8_t menu_idle = 30;
+
+// The embedded fonts are ASCII-only, so French UI strings intentionally avoid
+// accents. Logs remain in English to keep diagnostics unambiguous.
+enum { UI_LANG_EN = 0, UI_LANG_FR = 1 };
+static uint8_t ui_language = UI_LANG_EN;
+static const char *ui_tr(const char *english, const char *french)
+{
+    return ui_language == UI_LANG_FR ? french : english;
+}
 
 uint8_t waiting_time = 60;
 uint8_t current_time = 60;
 
 uint8_t charging = 0;
 uint8_t screen_on = 1;
-uint8_t backlight_level = 3; // 0=off (screen still on), 1..3 = PWM duty levels
+uint8_t backlight_level = 3; // 0=off, 1..3 = PWM duty levels
+
+// Manual screen lock. RTC_NOINIT keeps the lock across Ready deep sleep; the
+// magic distinguishes retained state from random memory after a power cycle.
+#define UI_LOCK_HOLD_US   3000000LL
+#define UI_LOCK_RTC_MAGIC 0x4C4F434BUL
+static volatile uint8_t screen_locked = 0;
+static RTC_NOINIT_ATTR uint32_t ui_lock_rtc_magic;
+static RTC_NOINIT_ATTR uint8_t ui_lock_rtc_value;
+static uint8_t lock_touch_active = 0;
+static int64_t lock_touch_started_us = 0;
+static uint8_t lock_progress = 0;
+static uint8_t lock_refresh = 1;
+static uint8_t lock_progress_dirty = 0;
+
 static uint8_t settings_overlay_on = 0;
 static int64_t settings_overlay_until = 0; // esp_timer_get_time() deadline, microseconds
-// on-screen settings menu state (functions are defined further below, before auto_button_task)
+static volatile uint8_t settings_overlay_request = 0;
+static volatile uint8_t settings_overlay_hide_request = 0;
+static uint8_t overlay_refresh = 1;
+static uint8_t ui_screen_dirty = 1;
+#define UI_DIRTY_STATS     0x01
+#define UI_DIRTY_CLOCK     0x02
+#define UI_DIRTY_COUNTDOWN 0x04
+static uint8_t ui_dynamic_dirty = 0; // bitmask; a clock tick never dirties stats
+static uint8_t ui_battery_dirty = 0;
+
+// All menu state is owned by main_task. Input tasks only post events.
 static uint8_t menu_on = 0;
 static int8_t  menu_index = 0;
 static uint8_t menu_edit = 0;
 static int     menu_edit_value = 0;
+static uint8_t menu_backlight_preview = 3; // live duty only; saved level stays unchanged until OK
 static uint8_t menu_refresh = 1;
-// touch panel (CST816 on the Waveshare ESP32-S3-Touch-LCD-1.54); probed at
+enum { MENU_CONFIRM_NONE, MENU_CONFIRM_POWEROFF, MENU_CONFIRM_RESTART };
+static uint8_t menu_confirm = MENU_CONFIRM_NONE;
+
+// touch panel (CST816S on the Waveshare ESP32-S3-Touch-LCD-1.54); probed at
 // boot - when absent (plain LCD-1.54 board) everything keeps working with
 // the physical buttons only.
 static uint8_t touch_available = 0;
 static uint8_t touch_prev_down = 0;
+static volatile uint8_t touch_down_state = 0;
+// Armed while the screen is off. Input is then swallowed until the panel
+// reports a real finger release, so a finger held across a wake generates
+// neither a down nor an up event and a fresh press is required (no phantom
+// TOUCH_UP from the forced touch_prev_down=1).
+static uint8_t touch_wait_release = 0;
 static int64_t touch_last_us = 0;
-static int     menu_first_row = 0; // first visible row, set by draw_menu (touch hit-testing)
+static int     menu_first_row = 0;
 
-// menu row geometry (shared by draw_menu and touch hit-testing)
-#define MENU_Y0      28
-#define MENU_ROWH    19
-#define MENU_VISIBLE 10
+// Shared menu geometry. The list ends at y=208; the hint bar starts at 212.
+#define MENU_Y0       28
+#define MENU_ROWH     30
+#define MENU_VISIBLE  6
+#define MENU_LIST_END (MENU_Y0 + MENU_ROWH * MENU_VISIBLE)
+#define UI_BTN_Y      156
+#define UI_BTN_H      48
+#define UI_BTN_W      72
+#define UI_CONFIRM_Y  156
+#define UI_CONFIRM_H  48
+#define UI_CONFIRM_W  90
 
 // Battery protection thresholds (LiPo): warn below 3.50V, cut the load below
 // 3.25V sustained — deep discharge is what damages/swells the cell.
@@ -101,7 +164,7 @@ uint8_t display_state = 0;
 uint8_t display_state_old = 0;
 uint8_t display_state_ready = 0;
 
-uint8_t refresh_screen = 1;
+volatile uint8_t refresh_screen = 1;
 
 int8_t minute = 60;
 int8_t second = 0;
@@ -114,6 +177,52 @@ static QueueHandle_t button_queue;
 static QueueHandle_t uart0_queue;
 
 static QueueHandle_t gpio_evt_queue = NULL;
+
+typedef enum {
+    UI_EVT_TOUCH,
+    UI_EVT_TOUCH_UP,
+    UI_EVT_PLUS_SHORT,
+    UI_EVT_PLUS_LONG,
+    UI_EVT_PWR_SHORT,
+    UI_EVT_PWR_LONG,
+    UI_EVT_PWR_OFF,
+    UI_EVT_CONNECTING,
+    UI_EVT_CONNECTED,
+    UI_EVT_DISCONNECTED,
+    UI_EVT_REFRESH
+} ui_event_type_t;
+
+typedef struct {
+    ui_event_type_t type;
+    int x;
+    int y;
+} ui_event_t;
+
+static QueueHandle_t ui_event_queue = NULL;
+
+static portMUX_TYPE ui_refresh_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static void ui_set_refresh(void) {
+    portENTER_CRITICAL(&ui_refresh_mux);
+    refresh_screen = 1;
+    portEXIT_CRITICAL(&ui_refresh_mux);
+}
+
+static uint8_t ui_take_refresh(void) {
+    portENTER_CRITICAL(&ui_refresh_mux);
+    uint8_t value = refresh_screen;
+    refresh_screen = 0;
+    portEXIT_CRITICAL(&ui_refresh_mux);
+    return value;
+}
+
+static void ui_clear_refresh(void) {
+    portENTER_CRITICAL(&ui_refresh_mux);
+    refresh_screen = 0;
+    portEXIT_CRITICAL(&ui_refresh_mux);
+}
+
+static void ui_post_event(ui_event_type_t type, int x, int y);
 
 TaskHandle_t xHandleMainTask = NULL;
 
@@ -533,9 +642,8 @@ static void gap_event_handler(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param
                 ESP_LOGE(GATTS_TABLE_TAG, "advertising start failed");
             } else {
                 ESP_LOGI(GATTS_TABLE_TAG, "advertising start successfully");
-                TFT_setFont(MAIN_FONT, NULL);
-                // TODO: connected
-                screensaver = screensaver_time;
+                // UI rendering is owned by main_task.
+                ui_post_event(UI_EVT_REFRESH, 0, 0);
             }
             break;
         case ESP_GAP_BLE_ADV_STOP_COMPLETE_EVT:
@@ -704,12 +812,9 @@ void handle_protocol(esp_gatt_if_t gatts_if, const uint8_t *prepare_buf, int dat
                     conn_id,
                     certificate_handle_table[IDX_CHAR_SFIDA_COMMANDS_VAL],
                     sizeof (notify_data), notify_data, false);
-            display_state = 3;
-            if (!menu_on) display_clean_stats();
             pokemon_caught = pokemon_seen = pokestops = 0;
             pokemon_changed = 2000;
-            minute = 60;
-            second = 0;
+            ui_post_event(UI_EVT_CONNECTED, 0, 0);
             break;
         }
         case 3:
@@ -752,12 +857,9 @@ void handle_protocol(esp_gatt_if_t gatts_if, const uint8_t *prepare_buf, int dat
                         certificate_handle_table[IDX_CHAR_SFIDA_COMMANDS_VAL],
                         sizeof (notify_data), notify_data, false);
                 cert_state = 6;
-                display_state = 3;
-                if (!menu_on) display_clean_stats();
                 pokemon_caught = pokemon_seen = pokestops = 0;
                 pokemon_changed = 2000;
-                minute = 60;
-                second = 0;
+                ui_post_event(UI_EVT_CONNECTED, 0, 0);
             }
             break;
         }
@@ -990,22 +1092,14 @@ static void gatts_profile_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_
             if (!ble_is_bonded(param->connect.remote_bda)) {
                 esp_ble_set_encryption(param->connect.remote_bda, ESP_BLE_SEC_ENCRYPT_MITM);
             }
-            TFT_setFont(MAIN_FONT, NULL);
-            display_state = 2;
+            ui_post_event(UI_EVT_CONNECTING, 0, 0);
             break;
         case ESP_GATTS_DISCONNECT_EVT:
             ESP_LOGI(GATTS_TABLE_TAG, "ESP_GATTS_DISCONNECT_EVT, reason = %d", param->disconnect.reason);
             control_emit_event(CONTROL_EVENT_GAME_DISCONNECTED);
-            // TODO: disconnected
-            display_state = 1;
-            refresh_screen = 1;
-            screensaver = screensaver_time;
-            screen_on = 1;
-            current_time = waiting_time;
-            set_backlight(1);
-            #if GPIO_OUTPUT_IO >= 0
-            gpio_set_level(GPIO_OUTPUT_IO, screen_on);
-#endif
+            // The main task applies the new state without waking the LCD or
+            // drawing over an open menu.
+            ui_post_event(UI_EVT_DISCONNECTED, 0, 0);
             cert_state = 0;
             nvs_write();
 
@@ -1181,6 +1275,156 @@ static void uart_event_task(void *pvParameters) {
 }
 
 
+static void ui_post_event(ui_event_type_t type, int x, int y)
+{
+    ui_event_t event = { .type = type, .x = x, .y = y };
+    if (ui_event_queue == NULL) return;
+    // Ordinary input is never blocked. A power-off request gets a short grace
+    // period because silently dropping it would leave the board on unexpectedly.
+    TickType_t wait = (type == UI_EVT_PWR_OFF || type == UI_EVT_TOUCH_UP) ? pdMS_TO_TICKS(100) : 0;
+    if (xQueueSend(ui_event_queue, &event, wait) != pdTRUE) {
+        ESP_LOGW("UI", "input queue full, event=%d dropped", (int)type);
+        ui_set_refresh();
+    }
+}
+
+static void ui_note_activity(void)
+{
+    screensaver = screensaver_time;
+    if (display_state != 3) current_time = waiting_time;
+    if (menu_on) menu_idle = menu_timeout_time;
+    ui_set_refresh();
+}
+
+static void ui_store_lock_state(uint8_t locked)
+{
+    screen_locked = locked ? 1 : 0;
+    ui_lock_rtc_magic = UI_LOCK_RTC_MAGIC;
+    ui_lock_rtc_value = screen_locked;
+}
+
+static void ui_restore_lock_state(void)
+{
+    if (ui_lock_rtc_magic == UI_LOCK_RTC_MAGIC) {
+        screen_locked = ui_lock_rtc_value ? 1 : 0;
+    } else {
+        ui_store_lock_state(0);
+    }
+    ESP_LOGI("UI", "lock state at boot=%u", screen_locked);
+}
+
+static void ui_cancel_lock_hold(void)
+{
+    lock_touch_active = 0;
+    lock_progress = 0;
+    lock_progress_dirty = 1;
+}
+
+static void ui_auto_lock_before_sleep(const char *reason)
+{
+    if (!auto_lock_enabled || !touch_available || screen_locked) return;
+    ui_store_lock_state(1);
+    ui_cancel_lock_hold();
+    ESP_LOGI("UI", "auto lock before sleep: %s", reason);
+}
+
+static void ui_lock_screen(void)
+{
+    if (!touch_available) {
+        ESP_LOGW("UI", "screen lock requires the touch panel; request ignored");
+        return;
+    }
+    ui_store_lock_state(1);
+    ui_cancel_lock_hold();
+    menu_on = 0;
+    menu_edit = 0;
+    menu_confirm = MENU_CONFIRM_NONE;
+    menu_refresh = 1;
+    settings_overlay_on = 0;
+    settings_overlay_request = 0;
+    settings_overlay_hide_request = 0;
+    screen_on = 1;
+    if (backlight_level == 0) backlight_level = 3;
+    set_backlight(1);
+    lock_refresh = 1;
+    ui_screen_dirty = 1;
+    ui_note_activity();
+    ESP_LOGI("UI", "screen locked; continuous touch for %u ms unlocks",
+             (unsigned)(UI_LOCK_HOLD_US / 1000LL));
+}
+
+static void ui_unlock_screen(void)
+{
+    if (!screen_locked) return;
+    ui_store_lock_state(0);
+    ui_cancel_lock_hold();
+    settings_overlay_on = 0;
+    settings_overlay_request = 0;
+    settings_overlay_hide_request = 0;
+    lock_refresh = 1;
+    ui_screen_dirty = 1;
+    ui_note_activity();
+    ESP_LOGI("UI", "screen unlocked");
+}
+
+static void ui_screen_off(void)
+{
+    ui_cancel_lock_hold(); // a fresh touch is required after every wake
+    screen_on = 0;
+    screensaver = 0;
+    menu_on = 0;
+    menu_edit = 0;
+    menu_confirm = MENU_CONFIRM_NONE;
+    menu_refresh = 1;
+    settings_overlay_on = 0;
+    settings_overlay_request = 0;
+    settings_overlay_hide_request = 0;
+    set_backlight(0);
+#if GPIO_OUTPUT_IO >= 0
+    gpio_set_level(GPIO_OUTPUT_IO, 0);
+#endif
+    ui_screen_dirty = 1;
+    ui_set_refresh();
+}
+
+static esp_err_t ui_enable_pwr_wake(void)
+{
+#if CONFIG_IDF_TARGET_ESP32S3 && GPIO_INPUT_IO_1 >= 0
+    // PWR is an active-low RTC input on the Waveshare S3 board. Without a
+    // wake source, Ready deep sleep would require a full power cycle to recover.
+    // IDF requires the RTC-domain pulls to be configured by the application.
+    esp_err_t err = rtc_gpio_pulldown_dis(GPIO_INPUT_IO_1);
+    if (err == ESP_OK) err = rtc_gpio_pullup_en(GPIO_INPUT_IO_1);
+    if (err == ESP_OK) err = esp_sleep_enable_ext0_wakeup(GPIO_INPUT_IO_1, 0);
+    if (err == ESP_OK) {
+        ESP_LOGI("CLOCK", "PWR wake enabled on GPIO%d (low)", GPIO_INPUT_IO_1);
+    }
+    return err;
+#else
+    return ESP_ERR_NOT_SUPPORTED;
+#endif
+}
+
+static void ui_screen_on(void)
+{
+    ui_cancel_lock_hold();
+    lock_refresh = 1;
+    screen_on = 1;
+    // Manual power-off stores level 0 and therefore wakes at the visible
+    // default. Screensaver/lock wake preserves the user's saved level instead
+    // of silently overwriting it with 3 in RAM and NVS.
+    if (backlight_level == 0) backlight_level = 3;
+    screensaver = screensaver_time;
+    current_time = waiting_time;
+    set_backlight(1);
+#if GPIO_OUTPUT_IO >= 0
+    gpio_set_level(GPIO_OUTPUT_IO, 1);
+#endif
+    ui_screen_dirty = 1;
+    menu_refresh = 1;
+    ui_set_refresh();
+}
+
 // =============================================================================
 //                          ON-SCREEN SETTINGS MENU
 //  PLUS short  = open menu / next row / value+
@@ -1190,23 +1434,52 @@ static void uart_event_task(void *pvParameters) {
 // =============================================================================
 enum {
     M_BACKLIGHT, M_MAXCONN, M_LED, M_AUTOSPIN, M_AUTOCATCH, M_LOGLVL, M_ADV,
-    M_PROFILE, M_COLOR, M_SCREENSAVER, M_POWEROFF, M_RESTART, M_EXIT, M_COUNT
+    M_PROFILE, M_COLOR, M_LANGUAGE, M_SCREENSAVER, M_MENU_TIMEOUT, M_AUTOLOCK,
+    M_LOCK, M_POWEROFF, M_RESTART, M_EXIT, M_COUNT
 };
-static const char *menu_labels[M_COUNT] = {
+static const char *const menu_labels_en[M_COUNT] = {
     "Backlight", "Max conn", "LED", "Autospin", "Autocatch", "Log level", "Advertise",
-    "PGP profile", "GUI color", "Screensaver", "Power off", "Restart", "Exit"
+    "PGP profile", "GUI color", "Language", "Screensaver", "Menu timeout", "Auto lock",
+    "Lock screen", "Power off", "Restart", "Exit"
 };
+static const char *const menu_labels_fr[M_COUNT] = {
+    "Luminosite", "Conn. max", "LED", "Spin auto", "Capture auto", "Niveau log", "Diffusion",
+    "Profil PGP", "Couleur GUI", "Langue", "Veille", "Delai menu", "Verrou auto",
+    "Verrouillage", "Eteindre", "Redemarrer", "Quitter"
+};
+static const char *menu_label(int row) {
+    if (row < 0 || row >= M_COUNT) return "";
+    return ui_language == UI_LANG_FR ? menu_labels_fr[row] : menu_labels_en[row];
+}
 static const uint8_t ss_opts[5] = {0, 10, 30, 60, 120}; // seconds
+
+static int menu_seconds_index(uint8_t seconds) {
+    for (int i = 0; i < 5; i++) if (ss_opts[i] == seconds) return i;
+    return 2;
+}
+
+static void menu_seconds_str(int v, char *buf, size_t n) {
+    if (v < 0 || v > 4) snprintf(buf, n, "?");
+    else if (v == 0) snprintf(buf, n, "%s", ui_tr("off", "non"));
+    else if (v == 4) snprintf(buf, n, "2min");
+    else snprintf(buf, n, "%ds", ss_opts[v]);
+}
+
+static int menu_minval(int row) {
+    if (row == M_MAXCONN) return 1;
+    return 0;
+}
 
 static int menu_maxval(int row) {
     switch (row) {
         case M_BACKLIGHT: return 3;
         case M_MAXCONN:   return 6;
-        case M_LED: case M_AUTOSPIN: case M_AUTOCATCH: case M_ADV: return 1;
+        case M_LED: case M_AUTOSPIN: case M_AUTOCATCH: case M_ADV:
+        case M_LANGUAGE: case M_AUTOLOCK: return 1;
         case M_LOGLVL:    return 7;
         case M_PROFILE:   return 5;
         case M_COLOR:     return color_size - 1;
-        case M_SCREENSAVER: return 4;
+        case M_SCREENSAVER: case M_MENU_TIMEOUT: return 4;
     }
     return 0;
 }
@@ -1223,22 +1496,28 @@ static int menu_value(int row) {
         case M_ADV:       return cs->adv_enabled;
         case M_PROFILE:   return device;
         case M_COLOR:     return font_color;
-        case M_SCREENSAVER:
-            for (int i = 0; i < 5; i++) if (ss_opts[i] == screensaver_time) return i;
-            return 2;
+        case M_LANGUAGE:  return ui_language;
+        case M_SCREENSAVER: return menu_seconds_index(screensaver_time);
+        case M_MENU_TIMEOUT: return menu_seconds_index(menu_timeout_time);
+        case M_AUTOLOCK:  return auto_lock_enabled;
     }
     return 0;
 }
 
 static void menu_value_str(int row, int v, char *buf, size_t n) {
     switch (row) {
-        case M_BACKLIGHT: snprintf(buf, n, "%d%s", v, v == 0 ? " off" : ""); break;
-        case M_LED: case M_AUTOSPIN: case M_AUTOCATCH: case M_ADV:
-            snprintf(buf, n, "%s", v ? "on" : "off"); break;
-        case M_SCREENSAVER:
-            if (v == 0) snprintf(buf, n, "off");
-            else if (v == 4) snprintf(buf, n, "2min");
-            else snprintf(buf, n, "%ds", ss_opts[v]);
+        case M_BACKLIGHT:
+            if (v == 0) snprintf(buf, n, "%s", ui_tr("off", "eteint"));
+            else snprintf(buf, n, "%d", v);
+            break;
+        case M_LED: case M_AUTOSPIN: case M_AUTOCATCH: case M_ADV: case M_AUTOLOCK:
+            snprintf(buf, n, "%s", ui_tr(v ? "on" : "off", v ? "oui" : "non"));
+            break;
+        case M_LANGUAGE:
+            snprintf(buf, n, "%s", v == UI_LANG_FR ? "Francais" : "English");
+            break;
+        case M_SCREENSAVER: case M_MENU_TIMEOUT:
+            menu_seconds_str(v, buf, n);
             break;
         default: snprintf(buf, n, "%d", v); break;
     }
@@ -1246,13 +1525,24 @@ static void menu_value_str(int row, int v, char *buf, size_t n) {
 
 static void menu_apply(int row, int v) {
     control_settings_t cs;
+    ESP_LOGI("UI", "apply row=%d value=%d", row, v);
     switch (row) {
         case M_BACKLIGHT:
-            backlight_level = v;
-            set_backlight(screen_on);
+            if (v <= 0) {
+                backlight_level = 0;
+                ui_screen_off();
+            } else {
+                backlight_level = v;
+                menu_backlight_preview = (uint8_t)v;
+                set_backlight(screen_on);
+                ui_set_refresh();
+            }
+            ESP_LOGI("UI", "backlight saved level=%u", backlight_level);
             nvs_write();
             break;
         case M_MAXCONN:
+            if (v < 1) v = 1;
+            if (v > 6) v = 6;
             cs = *control_get_settings(); cs.max_connections = v; control_set_settings(&cs); break;
         case M_LED:
             cs = *control_get_settings(); cs.led_enabled = v ? 1 : 0; control_set_settings(&cs); break;
@@ -1275,237 +1565,571 @@ static void menu_apply(int row, int v) {
             }
             break;
         case M_COLOR:
+            if (v < 0) v = 0;
+            if (v >= color_size) v = color_size - 1;
             font_color = (int8_t)v;
-            _fg = colors[font_color];
             pokemon_changed = 2000;
-            refresh_screen = 1;
+            ui_set_refresh();
             nvs_write();
             break;
+        case M_LANGUAGE:
+            ui_language = v == UI_LANG_FR ? UI_LANG_FR : UI_LANG_EN;
+            nvs_write();
+            ui_set_refresh();
+            ESP_LOGI("UI", "language=%s", ui_language == UI_LANG_FR ? "fr" : "en");
+            break;
         case M_SCREENSAVER:
+            if (v < 0 || v > 4) v = 2;
             screensaver_time = ss_opts[v];
             screensaver = screensaver_time;
             nvs_write();
+            break;
+        case M_MENU_TIMEOUT:
+            if (v < 0 || v > 4) v = 2;
+            menu_timeout_time = ss_opts[v];
+            menu_idle = menu_timeout_time;
+            nvs_write();
+            break;
+        case M_AUTOLOCK:
+            auto_lock_enabled = v ? 1 : 0;
+            nvs_write();
+            ESP_LOGI("UI", "auto lock=%u", auto_lock_enabled);
             break;
     }
 }
 
 static void menu_power_off(void) {
     ESP_LOGI("GPIO", "menu: power off");
-    screensaver = 0;
-    screen_on = 0;
-    settings_overlay_on = 0;
-    menu_on = 0;
+    ui_store_lock_state(0); // intentional power off also clears a retained lock
+    ui_screen_off();
+    // Commit before cutting the battery rail; on battery the rail can collapse
+    // immediately after the latch is released.
+    nvs_write();
+    fflush(stdout);
 #if CONFIG_EXAMPLE_DISPLAY_TYPE == 4
     gpio_hold_dis(POWER_LATCH_GPIO);
     gpio_set_level(POWER_LATCH_GPIO, 0);
 #endif
-    set_backlight(0);
-    nvs_write();
-    fflush(stdout);
     vTaskDelay(1500 / portTICK_PERIOD_MS);
-    esp_deep_sleep_start(); // fallback if still powered (USB)
+    // Fallback when still powered (USB; on battery the rail has already
+    // collapsed by now). Never enter a wake-source-less sleep: arm the PWR
+    // wake source first, and if it cannot be armed stay awake on a usable
+    // screen instead of sleeping unrecoverably.
+    esp_err_t wake_err = ui_enable_pwr_wake();
+    if (wake_err != ESP_OK) {
+        ESP_LOGE("GPIO", "power-off fallback: PWR wake unavailable (%s); staying awake",
+                 esp_err_to_name(wake_err));
+        ui_screen_on();
+        return;
+    }
+    esp_deep_sleep_start();
+}
+
+static int menu_compute_first(void) {
+    int first = menu_index - MENU_VISIBLE / 2;
+    if (first < 0) first = 0;
+    if (first > M_COUNT - MENU_VISIBLE) first = M_COUNT - MENU_VISIBLE;
+    return first;
 }
 
 static void menu_open(void) {
+    ui_note_activity();
     menu_on = 1;
+    menu_idle = menu_timeout_time;
     menu_index = 0;
     menu_edit = 0;
+    menu_confirm = MENU_CONFIRM_NONE;
+    menu_first_row = menu_compute_first();
     menu_refresh = 1;
     settings_overlay_on = 0;
-    refresh_screen = 0;
+    settings_overlay_request = 0;
+    settings_overlay_hide_request = 0;
+    ui_set_refresh();
+    ESP_LOGI("UI", "menu open");
+}
+
+// Shared menu teardown. note_activity is false for the inactivity-timeout
+// path: a timeout is not user activity, so it must not reset the screensaver
+// or the Ready countdown. Explicit closes (Back / Exit / button) pass true.
+static void menu_close_common(uint8_t note_activity) {
+    if (menu_edit && menu_index == M_BACKLIGHT) {
+        // Timeout/close cancels a live preview just like explicit Back.
+        set_backlight(screen_on);
+        ESP_LOGI("UI", "backlight preview cancelled on menu close, restored=%u", backlight_level);
+    }
+    menu_on = 0;
+    menu_idle = 0;
+    menu_edit = 0;
+    menu_confirm = MENU_CONFIRM_NONE;
+    menu_refresh = 1;
+    settings_overlay_on = 0;
+    settings_overlay_request = 0;
+    settings_overlay_hide_request = 0;
+    if (note_activity) ui_note_activity();
+    ui_set_refresh();
+}
+
+static void menu_close(void) {
+    menu_close_common(1);
+    ESP_LOGI("UI", "menu close");
+}
+
+static void menu_close_timeout(void) {
+    menu_close_common(0); // no ui_note_activity(): timeout is not activity
+    ESP_LOGI("UI", "menu close (inactivity timeout)");
+}
+
+static void menu_preview_edit(void)
+{
+    // Backlight is previewed immediately, but the persisted backlight_level is
+    // deliberately left untouched until OK. Level 0 keeps the last visible
+    // preview so the user can still see the editor and cancel; OK applies off.
+    if (menu_edit && menu_index == M_BACKLIGHT && menu_edit_value > 0) {
+        menu_backlight_preview = (uint8_t)menu_edit_value;
+        set_backlight_level(1, menu_backlight_preview);
+    }
+    if (menu_edit) {
+        ESP_LOGI("UI", "edit row=%d value=%d preview=%u saved=%u",
+                 menu_index, menu_edit_value, menu_backlight_preview, backlight_level);
+    }
 }
 
 static void menu_next(void) {
+    if (menu_confirm != MENU_CONFIRM_NONE) return;
     if (menu_edit) {
+        int minv = menu_minval(menu_index);
+        int maxv = menu_maxval(menu_index);
         int v = menu_edit_value + 1;
-        if (v > menu_maxval(menu_index)) v = 0;
+        if (v > maxv) v = minv;
         menu_edit_value = v;
+        menu_preview_edit();
     } else {
         menu_index = (menu_index + 1) % M_COUNT;
     }
+    menu_first_row = menu_compute_first();
     menu_refresh = 1;
 }
 
 static void menu_prev(void) {
+    if (menu_confirm != MENU_CONFIRM_NONE) return;
     if (menu_edit) {
+        int minv = menu_minval(menu_index);
+        int maxv = menu_maxval(menu_index);
         int v = menu_edit_value - 1;
-        if (v < 0) v = menu_maxval(menu_index);
+        if (v < minv) v = maxv;
         menu_edit_value = v;
+        menu_preview_edit();
     } else {
         menu_index = (menu_index - 1 + M_COUNT) % M_COUNT;
     }
+    menu_first_row = menu_compute_first();
     menu_refresh = 1;
 }
 
 static void menu_activate(void) {
-    if (menu_index == M_POWEROFF) { menu_power_off(); return; }
-    if (menu_index == M_RESTART) {
-        nvs_write(); fflush(stdout);
-        esp_restart();
-        return;
-    }
-    if (menu_index == M_EXIT) {
-        menu_on = 0;
-        refresh_screen = 1;
-        return;
-    }
+    if (menu_confirm != MENU_CONFIRM_NONE) return;
+    ESP_LOGI("UI", "activate row=%d edit=%u value=%d", menu_index, menu_edit, menu_edit_value);
     if (menu_edit) {
         menu_apply(menu_index, menu_edit_value);
         menu_edit = 0;
-    } else {
-        menu_edit = 1;
-        menu_edit_value = menu_value(menu_index);
+        menu_refresh = 1;
+        return;
     }
+    if (menu_index == M_LOCK) {
+        ui_lock_screen();
+        return;
+    }
+    if (menu_index == M_POWEROFF) {
+        menu_confirm = MENU_CONFIRM_POWEROFF;
+        menu_refresh = 1;
+        return;
+    }
+    if (menu_index == M_RESTART) {
+        menu_confirm = MENU_CONFIRM_RESTART;
+        menu_refresh = 1;
+        return;
+    }
+    if (menu_index == M_EXIT) {
+        menu_close();
+        return;
+    }
+    menu_edit = 1;
+    menu_edit_value = menu_value(menu_index);
+    menu_backlight_preview = backlight_level > 0 ? backlight_level : 3;
     menu_refresh = 1;
+    ESP_LOGI("UI", "edit start row=%d value=%d", menu_index, menu_edit_value);
 }
 
 static void menu_back(void) {
-    if (menu_edit) {
+    ESP_LOGI("UI", "back menu=%u edit=%u confirm=%u", menu_on, menu_edit, menu_confirm);
+    if (menu_confirm != MENU_CONFIRM_NONE) {
+        menu_confirm = MENU_CONFIRM_NONE;
+        menu_refresh = 1;
+    } else if (menu_edit) {
+        if (menu_index == M_BACKLIGHT) {
+            // Cancel discards the live preview and restores the saved duty.
+            set_backlight(screen_on);
+            ESP_LOGI("UI", "backlight preview cancelled, restored=%u", backlight_level);
+        }
         menu_edit = 0;
+        menu_refresh = 1;
     } else {
-        menu_on = 0;
-        refresh_screen = 1;
+        menu_close();
     }
+}
+
+static void menu_confirm_action(bool confirmed) {
+    uint8_t action = menu_confirm;
+    menu_confirm = MENU_CONFIRM_NONE;
     menu_refresh = 1;
+    if (!confirmed) return;
+    if (action == MENU_CONFIRM_POWEROFF) {
+        menu_power_off();
+    } else if (action == MENU_CONFIRM_RESTART) {
+        nvs_write();
+        fflush(stdout);
+        esp_restart();
+    }
+}
+
+// Text helpers keep every label inside its own region, including on 240x240.
+static int ui_fit_text(const char *text, char *buf, size_t n, int max_width) {
+    if (n == 0) return 0;
+    snprintf(buf, n, "%s", text ? text : "");
+    if (max_width < 0) max_width = 0;
+    size_t len = strlen(buf);
+    while (len > 0 && TFT_getStringWidth(buf) > max_width) {
+        buf[--len] = '\0';
+    }
+    return TFT_getStringWidth(buf);
+}
+
+static void ui_text_limited(const char *text, int x, int y, int max_width) {
+    char buf[64];
+    ui_fit_text(text, buf, sizeof(buf), max_width);
+    TFT_print(buf, x, y);
+}
+
+static void ui_text_center_at(const char *text, int center_x, int y, int max_width) {
+    char buf[64];
+    int width = ui_fit_text(text, buf, sizeof(buf), max_width);
+    TFT_print(buf, center_x - width / 2, y);
+}
+
+static void ui_text_center(const char *text, int y, int max_width) {
+    ui_text_center_at(text, _width / 2, y, max_width);
+}
+
+static void ui_draw_button(int x, int y, int w, int h, const char *label, bool primary) {
+    color_t col = colors[font_color];
+    if (primary) {
+        TFT_fillRect(x, y, w, h, col);
+        _fg = TFT_WHITE;
+        _bg = col;
+    } else {
+        TFT_fillRect(x, y, w, h, TFT_WHITE);
+        _fg = col;
+        _bg = TFT_WHITE;
+    }
+    TFT_drawRect(x, y, w, h, col);
+    TFT_setFont(h < 40 ? DETAIL_FONT : MAIN_FONT, NULL);
+    ui_text_center_at(label, x + w / 2, y + (h - TFT_getfontheight()) / 2, w - 8);
 }
 
 static void draw_menu(void) {
     color_t col = colors[font_color];
-    color_t white = {255, 255, 255};
     TFT_fillRect(0, 0, _width, _height, TFT_WHITE);
-    TFT_drawRect(2, 2, _width - 4, _height - 4, col);
-
-    TFT_setFont(DETAIL_FONT, NULL);
-    char title[] = "MENU";
     _fg = col;
-    TFT_print(title, (_width - TFT_getStringWidth(title)) / 2, 6);
+    _bg = TFT_WHITE;
+    TFT_setFont(DETAIL_FONT, NULL);
+
+    menu_first_row = menu_compute_first();
+    ui_text_limited(ui_tr("SETTINGS", "REGLAGES"), 8, 6, 112);
+    char page[32];
+    int last = menu_first_row + MENU_VISIBLE;
+    if (last > M_COUNT) last = M_COUNT;
+    snprintf(page, sizeof(page), "%d-%d/%d", menu_first_row + 1, last, M_COUNT);
+    int page_w = TFT_getStringWidth(page);
+    TFT_print(page, _width - 8 - page_w, 6);
     TFT_drawFastHLine(4, 24, _width - 8, col);
 
-    int first = menu_index - MENU_VISIBLE / 2;
-    if (first < 0) first = 0;
-    if (first > M_COUNT - MENU_VISIBLE) first = M_COUNT - MENU_VISIBLE;
-    menu_first_row = first;
-
-    char buf[32];
-    int y = MENU_Y0;
-    for (int i = 0; i < MENU_VISIBLE && (first + i) < M_COUNT; i++) {
-        int row = first + i;
-        int sel = (row == menu_index);
-        if (sel) {
+    for (int i = 0; i < MENU_VISIBLE && (menu_first_row + i) < M_COUNT; i++) {
+        int row = menu_first_row + i;
+        int y = MENU_Y0 + i * MENU_ROWH;
+        int selected = (row == menu_index);
+        if (selected) {
             TFT_fillRect(4, y, _width - 8, MENU_ROWH - 1, col);
-            _fg = white;
+            _fg = TFT_WHITE;
             _bg = col;
         } else {
             _fg = col;
             _bg = TFT_WHITE;
         }
-        TFT_print((char*)menu_labels[row], 8, y + 5);
-        if (row >= M_POWEROFF) {
-            buf[0] = 0;
-        } else if (sel && menu_edit) {
-            int v = menu_edit_value;
-            char vs[24];
-            menu_value_str(row, v, vs, sizeof(vs));
-            snprintf(buf, sizeof(buf), "<%s>", vs);
-        } else {
-            menu_value_str(row, menu_value(row), buf, sizeof(buf));
-        }
-        int vx = _width - 8 - TFT_getStringWidth(buf);
-        if (vx < 8 + TFT_getStringWidth((char*)menu_labels[row]) + 6) vx = 8 + TFT_getStringWidth((char*)menu_labels[row]) + 6;
-        TFT_print(buf, vx, y + 5);
-        y += MENU_ROWH;
+
+        char raw_value[32];
+        char value[32];
+        if (row == M_LOCK && !touch_available) snprintf(raw_value, sizeof(raw_value), "n/a");
+        else if (row >= M_LOCK) snprintf(raw_value, sizeof(raw_value), ">");
+        else menu_value_str(row, menu_value(row), raw_value, sizeof(raw_value));
+        int value_w = ui_fit_text(raw_value, value, sizeof(value), 80);
+        int label_max = _width - 16 - value_w - 10;
+        if (label_max < 24) label_max = 24;
+        ui_text_limited(menu_label(row), 8, y + 9, label_max);
+        TFT_print(value, _width - 8 - value_w, y + 9);
     }
-    // scroll indicator (top-right only; bottom is the hint bar)
-    if (M_COUNT > MENU_VISIBLE && first > 0) {
-        _fg = col;
-        TFT_print((char*)"^", _width - 12, 6);
-    }
-    // navigation hint bar: buttons are on the right side of the board
-    int hy = _height - 13;
-    TFT_drawFastHLine(4, hy - 3, _width - 8, col);
+
     _fg = col;
-    if (!menu_edit) {
-        TFT_fillTriangle(8, hy + 7, 18, hy + 7, 13, hy, col);                              // up arrow
-        TFT_print((char*)"PWR", 22, hy);
-        TFT_fillTriangle(_width / 2, hy, _width / 2 + 10, hy, _width / 2 + 5, hy + 7, col); // down arrow
-        TFT_print((char*)"PLUS", _width / 2 + 14, hy);
-        TFT_fillCircle(_width - 46, hy + 4, 4, col);
-        TFT_print((char*)"OK", _width - 38, hy);
-    } else {
-        TFT_fillTriangle(8, hy + 3, 16, hy, 16, hy + 6, col);                                // left arrow
-        TFT_fillTriangle(22, hy, 22, hy + 6, 30, hy + 3, col);                               // right arrow
-        TFT_print((char*)"PWR/PLUS", 34, hy);
-        TFT_fillCircle(_width - 62, hy + 4, 4, col);
-        TFT_print((char*)"OK=save", _width - 54, hy);
-    }
     _bg = TFT_WHITE;
+    // Touch-only scrolling and an explicit Back button; physical buttons remain
+    // available in parallel for the same previous/next/back actions.
+    ui_draw_button(4, _height - 28, 72, 28, "^", false);
+    ui_draw_button(84, _height - 28, 72, 28, ui_tr("Back", "Retour"), true);
+    ui_draw_button(164, _height - 28, 72, 28, "v", false);
+}
+
+static void draw_menu_edit(void) {
+    color_t col = colors[font_color];
+    TFT_fillRect(0, 0, _width, _height, TFT_WHITE);
+    _fg = col;
+    _bg = TFT_WHITE;
+    TFT_setFont(DETAIL_FONT, NULL);
+    ui_text_limited(ui_tr("EDIT", "EDITION"), 8, 6, 80);
+    // Only this explicit rectangle is a touch Back target. The old whole top
+    // and bottom strips caused accidental exits around the row/buttons.
+    ui_draw_button(164, 2, 68, 26, ui_tr("Back", "Retour"), false);
+    _fg = col;
+    _bg = TFT_WHITE;
+    TFT_setFont(DETAIL_FONT, NULL);
+    TFT_drawFastHLine(4, 32, _width - 8, col);
+    ui_text_center(menu_label(menu_index), 44, _width - 16);
+
+    char value[32];
+    menu_value_str(menu_index, menu_edit_value, value, sizeof(value));
+    TFT_setFont(MAIN_FONT, NULL);
+    ui_text_center(value, 78, _width - 20);
+
+    TFT_setFont(DETAIL_FONT, NULL);
+    const char *hint = ui_tr("OK = save", "OK = sauver");
+    if (menu_index == M_BACKLIGHT) {
+        hint = menu_edit_value == 0 ? ui_tr("OK = screen off", "OK = ecran eteint")
+                                     : ui_tr("Live preview", "Apercu direct");
+    }
+    ui_text_center(hint, 112, _width - 16);
+
+    ui_draw_button(8, UI_BTN_Y, UI_BTN_W, UI_BTN_H, "-", false);
+    ui_draw_button(84, UI_BTN_Y, UI_BTN_W, UI_BTN_H, "OK", true);
+    ui_draw_button(160, UI_BTN_Y, UI_BTN_W, UI_BTN_H, "+", false);
+    _fg = col;
+    _bg = TFT_WHITE;
+    TFT_setFont(DETAIL_FONT, NULL);
+    ui_text_center(ui_tr("PWR long = Back", "PWR long = Retour"), _height - 18, _width - 12);
+}
+
+static void draw_menu_confirm(void) {
+    color_t col = colors[font_color];
+    TFT_fillRect(0, 0, _width, _height, TFT_WHITE);
+    _fg = col;
+    _bg = TFT_WHITE;
+    TFT_setFont(DETAIL_FONT, NULL);
+    ui_text_limited(ui_tr("CONFIRM", "CONFIRMER"), 8, 6, 112);
+    ui_draw_button(164, 2, 68, 26, ui_tr("Back", "Retour"), false);
+    _fg = col;
+    _bg = TFT_WHITE;
+    TFT_setFont(DETAIL_FONT, NULL);
+    TFT_drawFastHLine(4, 32, _width - 8, col);
+    TFT_setFont(MAIN_FONT, NULL);
+    const char *message = menu_confirm == MENU_CONFIRM_POWEROFF
+                              ? ui_tr("Power off?", "Eteindre?")
+                              : ui_tr("Restart?", "Redemarrer?");
+    ui_text_center(message, 62, _width - 16);
+    TFT_setFont(DETAIL_FONT, NULL);
+    ui_text_center(ui_tr("Choose an option", "Choisir une option"), 104, _width - 16);
+    ui_draw_button(20, UI_CONFIRM_Y, UI_CONFIRM_W, UI_CONFIRM_H, ui_tr("NO", "NON"), false);
+    ui_draw_button(130, UI_CONFIRM_Y, UI_CONFIRM_W, UI_CONFIRM_H, ui_tr("YES", "OUI"), true);
+    _fg = col;
+    _bg = TFT_WHITE;
+    TFT_setFont(DETAIL_FONT, NULL);
+    ui_text_center(ui_tr("PWR long = Back", "PWR long = Retour"), _height - 18, _width - 12);
+}
+
+static void draw_lock_progress(void)
+{
+    color_t col = colors[font_color];
+    int fill = (176 * lock_progress) / 100;
+    TFT_fillRect(32, 152, 176, 20, TFT_WHITE);
+    if (fill > 0) {
+        _fg = col;
+        TFT_fillRect(32, 152, fill, 20, col);
+    }
+    _fg = col;
+    _bg = TFT_WHITE;
+    TFT_drawRect(30, 150, 180, 24, col);
+
+    // Only the bar and percentage are redrawn while the finger is held.
+    TFT_fillRect(0, 180, _width, 24, TFT_WHITE);
+    TFT_setFont(DETAIL_FONT, NULL);
+    char buf[32];
+    if (lock_touch_active) snprintf(buf, sizeof(buf), "%u%%", lock_progress);
+    else snprintf(buf, sizeof(buf), "%s", ui_tr("Waiting for touch", "En attente contact"));
+    ui_text_center(buf, 184, _width - 16);
+}
+
+static void draw_lock_screen(void)
+{
+    color_t col = colors[font_color];
+    TFT_fillRect(0, 0, _width, _height, TFT_WHITE);
+    _fg = col;
+    _bg = TFT_WHITE;
+    TFT_setFont(DETAIL_FONT, NULL);
+    ui_text_center("SULPOG", 10, _width - 16);
+    TFT_setFont(MAIN_FONT, NULL);
+    ui_text_center(ui_tr("SCREEN LOCKED", "ECRAN BLOQUE"), 48, _width - 12);
+    TFT_setFont(DETAIL_FONT, NULL);
+    char hold[40];
+    snprintf(hold, sizeof(hold), "%s %u s", ui_tr("Touch + hold", "Maintenir"),
+             (unsigned)(UI_LOCK_HOLD_US / 1000000LL));
+    ui_text_center(hold, 94, _width - 16);
+    ui_text_center(ui_tr("anywhere to unlock", "n'importe ou"), 114, _width - 16);
+    draw_lock_progress();
+    _fg = col;
+    _bg = TFT_WHITE;
+    TFT_setFont(DETAIL_FONT, NULL);
+    ui_text_center(ui_tr("Release early to cancel", "Relacher tot annule"), 216, _width - 12);
+}
+
+static void render_menu(void) {
+    if (menu_confirm != MENU_CONFIRM_NONE) draw_menu_confirm();
+    else if (menu_edit) draw_menu_edit();
+    else draw_menu();
 }
 
 // =============================================================================
 // TOUCH PANEL (CST816, Waveshare ESP32-S3-Touch-LCD-1.54)
-//  menu closed : any tap opens the settings menu (like PLUS short press)
-//  menu open   : tap a row = select it; tap the selected row = activate
-//                (enter edit / execute action); while editing, tap the left
-//                third = value-1, right third = value+1, middle = confirm.
-//                Tap the title area or the bottom hint bar = back / exit.
-//  The three physical buttons keep working exactly as before, in parallel.
+//  Home: tap opens Settings. List: one tap on a row opens its editor/action.
+//  Only the drawn Back rectangles navigate back; large invisible strips are
+//  intentionally not used because they caused accidental returns to Home.
 // =============================================================================
+static bool ui_touch_hit(int x, int y, int rx, int ry, int rw, int rh)
+{
+    return x >= rx && x < rx + rw && y >= ry && y < ry + rh;
+}
+
 static void touch_handle(int x, int y)
 {
+    if (!screen_on || backlight_level == 0) return;
+
+    if (menu_confirm != MENU_CONFIRM_NONE) {
+        if (ui_touch_hit(x, y, 164, 2, 68, 26)) menu_back();
+        else if (ui_touch_hit(x, y, 20, UI_CONFIRM_Y, UI_CONFIRM_W, UI_CONFIRM_H)) menu_confirm_action(false);
+        else if (ui_touch_hit(x, y, 130, UI_CONFIRM_Y, UI_CONFIRM_W, UI_CONFIRM_H)) menu_confirm_action(true);
+        return;
+    }
+
+    if (menu_edit) {
+        if (ui_touch_hit(x, y, 164, 2, 68, 26)) {
+            menu_back();
+        } else if (ui_touch_hit(x, y, 8, UI_BTN_Y, UI_BTN_W, UI_BTN_H)) {
+            ESP_LOGI("UI", "touch minus row=%d", menu_index);
+            menu_prev();
+        } else if (ui_touch_hit(x, y, 84, UI_BTN_Y, UI_BTN_W, UI_BTN_H)) {
+            ESP_LOGI("UI", "touch OK row=%d", menu_index);
+            menu_activate();
+        } else if (ui_touch_hit(x, y, 160, UI_BTN_Y, UI_BTN_W, UI_BTN_H)) {
+            ESP_LOGI("UI", "touch plus row=%d", menu_index);
+            menu_next();
+        }
+        return;
+    }
+
     if (!menu_on) {
         menu_open();
         return;
     }
-    // title area or bottom hint bar -> back / exit menu
-    if (y < MENU_Y0 || y >= _height - 16) {
-        menu_back();
+
+    // Title and unused space are deliberately inert.
+    if (y < MENU_Y0) return;
+    if (y >= MENU_LIST_END) {
+        int by = _height - 28;
+        if (ui_touch_hit(x, y, 4, by, 72, 28)) menu_prev();
+        else if (ui_touch_hit(x, y, 84, by, 72, 28)) menu_back();
+        else if (ui_touch_hit(x, y, 164, by, 72, 28)) menu_next();
         return;
     }
+
     int idx = (y - MENU_Y0) / MENU_ROWH;
     if (idx < 0 || idx >= MENU_VISIBLE) return;
+    menu_first_row = menu_compute_first();
     int row = menu_first_row + idx;
     if (row < 0 || row >= M_COUNT) return;
 
-    if (row != menu_index) {
-        if (menu_edit) menu_edit = 0; // switching row cancels the current edit
-        menu_index = (int8_t)row;
-        menu_refresh = 1;
-        return;
-    }
-    // tap on the already-selected row
-    if (!menu_edit) {
-        menu_activate(); // enter edit mode / execute action row
-        return;
-    }
-    // editing: left third = value-1, right third = value+1, middle = confirm
-    if (x < _width / 3) {
-        menu_prev();
-    } else if (x > (2 * _width) / 3) {
-        menu_next();
-    } else {
-        menu_activate(); // confirm & save the edited value
-    }
+    // Direct activation avoids the old select-then-tap-again sequence, which
+    // made the second tap land on Back when coordinates were near an edge.
+    menu_index = (int8_t)row;
+    menu_first_row = menu_compute_first();
+    menu_refresh = 1;
+    ESP_LOGI("UI", "touch row=%d", row);
+    menu_activate();
 }
 
 static void touch_task(void *arg)
 {
     int x = 0, y = 0;
+    uint8_t read_errors = 0;
     ESP_LOGI("TOUCH", "[touch task start] available=%d", touch_available);
     while (1) {
         vTaskDelay(pdMS_TO_TICKS(40));
-        if (!touch_available || screen_on != 1) {
-            touch_prev_down = 0;
+        if (!touch_available) continue;
+
+        // Do not poll the I2C controller while the screen is off. Arm the
+        // block-until-release flag so a finger held across the wake is
+        // swallowed (neither down nor up) and a fresh press is required.
+        if (!screen_on || backlight_level == 0) {
+            touch_prev_down = 1;
+            touch_down_state = 0;
+            touch_wait_release = 1;
+            read_errors = 0;
             continue;
         }
-        int down = touch_poll(&x, &y) ? 1 : 0;
-        if (down && !touch_prev_down) {
-            // press edge, with a small debounce so one tap = one action
-            int64_t now = esp_timer_get_time();
-            if (now - touch_last_us > 250000) {
-                touch_last_us = now;
-                ESP_LOGI("TOUCH", "tap at %d,%d (menu_on=%d)", x, y, menu_on);
-                touch_handle(x, y);
+        int sample = touch_poll(&x, &y);
+        if (sample < 0) {
+            // A shared-bus glitch is not a finger release. Tolerate two bad
+            // reads; a real 0 sample still releases immediately.
+            if (touch_prev_down) {
+                read_errors++;
+                ESP_LOGW("TOUCH", "read error while pressed (%u/3)", read_errors);
+                if (read_errors < 3) continue;
             }
+            sample = 0;
+            read_errors = 0;
+        } else {
+            read_errors = 0;
+        }
+        int down = sample;
+
+        if (touch_wait_release) {
+            // Swallow all input until the panel reports a real release (no
+            // finger). This removes the phantom TOUCH_UP that the forced
+            // touch_prev_down=1 produced on the first poll after every wake.
+            touch_down_state = 0;
+            if (!down) {
+                touch_wait_release = 0;
+                touch_prev_down = 0;
+            }
+            continue;
+        }
+
+        touch_down_state = (uint8_t)down;
+        if (down && !touch_prev_down) {
+            int64_t now = esp_timer_get_time();
+            if (screen_locked || now - touch_last_us > 250000) {
+                touch_last_us = now;
+                ESP_LOGI("TOUCH", "touch down at %d,%d (menu=%d edit=%d confirm=%d locked=%d)",
+                         x, y, menu_on, menu_edit, menu_confirm, screen_locked);
+                ui_post_event(UI_EVT_TOUCH, x, y);
+            }
+        } else if (!down && touch_prev_down) {
+            ESP_LOGI("TOUCH", "touch up at %d,%d", x, y);
+            ui_post_event(UI_EVT_TOUCH_UP, x, y);
         }
         touch_prev_down = (uint8_t)down;
     }
@@ -1529,142 +2153,420 @@ static void auto_button_task(void *pvParameters) {
     }
 }
 
-static void main_task(void *pvParameters) {
-    int16_t task_time = 0;
-    charging_prev = charging;
-    current_time = waiting_time;
-    while (1) {
-        // expire the settings overlay back to the normal screen
-        if (screen_on == 1 && settings_overlay_on && esp_timer_get_time() >= settings_overlay_until) {
-            settings_overlay_on = 0;
-            refresh_screen = 1;
+static void ui_handle_plus(bool long_press)
+{
+    if (screen_locked) return;
+    if (!screen_on || backlight_level == 0) return;
+
+    if (menu_confirm != MENU_CONFIRM_NONE) {
+        if (long_press) menu_confirm_action(true);
+        return;
+    }
+    if (menu_on) {
+        if (long_press) menu_activate();
+        else menu_next();
+        return;
+    }
+
+    if (long_press) {
+        font_color = (font_color + 1) % color_size;
+        pokemon_changed = 2000;
+        ui_set_refresh();
+        nvs_write();
+    } else {
+        menu_open();
+    }
+}
+
+static void ui_handle_pwr_short(void)
+{
+    if (screen_locked) {
+        // PWR may wake the panel, but it never bypasses the touch hold.
+        if (!screen_on || backlight_level == 0) {
+            ui_screen_on();
+            nvs_write();
         }
-        if (display_state == 3) {
-            // Connected
-            sleep(1); //wait for one second
-            task_time++;
-            second--;
-            if (second == -1) {
-                second = 59;
-                minute--;
+        return;
+    }
+    if (menu_confirm != MENU_CONFIRM_NONE) {
+        menu_back();
+        return;
+    }
+    if (menu_on) {
+        menu_prev();
+        return;
+    }
+    if (!screen_on || backlight_level == 0) {
+        ui_screen_on();
+        nvs_write();
+        return;
+    }
+
+    if (backlight_level > 1) {
+        backlight_level--;
+        set_backlight(1);
+        settings_overlay_request = 1;
+        ui_set_refresh();
+    } else {
+        // Level zero is a real off state: no invisible touch targets.
+        backlight_level = 0;
+        ui_screen_off();
+    }
+    nvs_write();
+}
+
+static void ui_handle_pwr_long(void)
+{
+    if (screen_locked) {
+        if (!screen_on || backlight_level == 0) {
+            ui_screen_on();
+            nvs_write();
+        }
+        return;
+    }
+    if (menu_on || menu_confirm != MENU_CONFIRM_NONE) {
+        menu_back();
+        return;
+    }
+    if (screen_on && backlight_level > 0) {
+        backlight_level = 0;
+        ui_screen_off();
+    } else {
+        ui_screen_on();
+    }
+    nvs_write();
+}
+
+static void ui_handle_event(const ui_event_t *event)
+{
+    switch (event->type) {
+        case UI_EVT_TOUCH:
+            if (screen_on && backlight_level > 0) {
+                ui_note_activity();
+                if (screen_locked) {
+                    lock_touch_active = 1;
+                    lock_touch_started_us = esp_timer_get_time();
+                    lock_progress = 0;
+                    lock_progress_dirty = 1;
+                    ESP_LOGI("UI", "unlock hold started");
+                } else {
+                    touch_handle(event->x, event->y);
+                }
             }
-            if (minute == -1) {
-                minute = 0;
-                second = 0;
-                ESP_LOGI("CLOCK", "Time is up, restarting now..");
+            break;
+        case UI_EVT_TOUCH_UP:
+            if (screen_locked && lock_touch_active) {
+                // Regional redraw only: ui_cancel_lock_hold() marks
+                // lock_progress_dirty, so no full-screen refresh is needed.
+                // Touch-down and the continuous-held path already count as
+                // activity, so a release must not reset the idle timers.
+                ESP_LOGI("UI", "unlock hold cancelled at %u%%", lock_progress);
+                ui_cancel_lock_hold();
+            }
+            break;
+        case UI_EVT_PLUS_SHORT:
+        case UI_EVT_PLUS_LONG:
+            if (!screen_locked && screen_on && backlight_level > 0) {
+                ui_note_activity();
+                ui_handle_plus(event->type == UI_EVT_PLUS_LONG);
+            }
+            break;
+        case UI_EVT_PWR_SHORT:
+            ui_note_activity();
+            ui_handle_pwr_short();
+            break;
+        case UI_EVT_PWR_LONG:
+            ui_note_activity();
+            ui_handle_pwr_long();
+            break;
+        case UI_EVT_PWR_OFF:
+            menu_power_off();
+            break;
+        case UI_EVT_CONNECTING:
+            display_state = 2;
+            current_time = waiting_time;
+            screensaver = screensaver_time;
+            ui_set_refresh();
+            break;
+        case UI_EVT_CONNECTED:
+            display_state = 3;
+            minute = 60;
+            second = 0;
+            current_time = waiting_time;
+            screensaver = screensaver_time;
+            ui_set_refresh();
+            break;
+        case UI_EVT_DISCONNECTED:
+            // Preserve screen/menu state; only the underlying home state changes.
+            display_state = 1;
+            minute = 60;
+            second = 0;
+            current_time = waiting_time;
+            screensaver = screensaver_time;
+            settings_overlay_on = 0;
+            settings_overlay_request = 0;
+            settings_overlay_hide_request = 0;
+            overlay_refresh = 1;
+            ui_set_refresh();
+            break;
+        case UI_EVT_REFRESH:
+            ui_set_refresh();
+            break;
+    }
+}
+
+static void ui_update_lock_hold(int64_t now)
+{
+    if (!screen_locked || !lock_touch_active) return;
+    // The polled level is a fallback in case a release event was dropped.
+    if (!touch_down_state) {
+        ESP_LOGI("UI", "unlock hold cancelled at %u%% (touch released)", lock_progress);
+        ui_cancel_lock_hold();
+        return;
+    }
+    int64_t held = now - lock_touch_started_us;
+    if (held >= UI_LOCK_HOLD_US) {
+        ui_unlock_screen();
+        return;
+    }
+    uint8_t progress = (uint8_t)((held * 100) / UI_LOCK_HOLD_US);
+    if (progress > 99) progress = 99;
+    if (progress != lock_progress) {
+        lock_progress = progress;
+        lock_progress_dirty = 1;
+    }
+}
+
+static void ui_second_tick(uint32_t task_time)
+{
+    if (task_time % 5 == 0) {
+        uint32_t mv = calculate_battery();
+        ui_battery_dirty = 1;
+        // Battery protection remains in the render thread. A critical warning
+        // replaces the current layer instead of drawing over the menu/overlay.
+        if (!charging && mv > 2500 && mv < BATTERY_CUTOFF_MV) {
+            if (++low_batt_count >= 2) {
+                ESP_LOGW("BATTERY", "vbat=%lu mV critically low: cutting power to protect the cell", (unsigned long)mv);
+                ui_store_lock_state(0);
+                menu_close();
+                settings_overlay_on = 0;
+                draw_battery_critical();
+                ui_clear_refresh();
+                ui_dynamic_dirty = 0;
+                ui_battery_dirty = 0;
                 nvs_write();
                 fflush(stdout);
-                esp_restart();
-            }
-            if (charging_prev != charging) {
-                charging_prev = charging;
-                if (charging == 0) {
-                    screensaver = screensaver_time;
-                }
-            }
-            if (screensaver > 0 && charging == 0) {
-                screensaver--;
-                if (screensaver == 0) {
-                    #if GPIO_OUTPUT_IO >= 0
-                    gpio_set_level(GPIO_OUTPUT_IO, 0);
+                vTaskDelay(2000 / portTICK_PERIOD_MS);
+#if CONFIG_EXAMPLE_DISPLAY_TYPE == 4
+                gpio_hold_dis(POWER_LATCH_GPIO);
+                gpio_set_level(POWER_LATCH_GPIO, 0);
 #endif
-                    screen_on = 0;
-                    settings_overlay_on = 0;
-                    menu_on = 0;
-                    set_backlight(0);
-                }
-            }
-            
-            if (refresh_screen == 1 && !settings_overlay_on && !menu_on) {
-                draw_screen();
-            }
-
-            if (screen_on == 1 && !settings_overlay_on && !menu_on) {
-                draw_stats();
-                if (task_time % 5 == 0 || refresh_screen == 1) {
-                    draw_battery();
-                }
-                if (task_time % 10 == 0) {
-                    nvs_write();
-                }
+                set_backlight(0);
+                esp_deep_sleep_start();
+                return;
             }
         } else {
-            // Ready
-            if (display_state == 1) current_time--;
-            sleep(1);
-            task_time++;
-            if (screen_on == 1 && !settings_overlay_on) {
-                draw_status();
-                draw_stats();
-                if (task_time % 5 == 0 || refresh_screen == 1) {
-                    draw_battery();
-                }
-            }
+            low_batt_count = 0;
+        }
+    }
+    if (charging_prev != charging) {
+        charging_prev = charging;
+        current_time = waiting_time;
+        screensaver = screensaver_time;
+        ui_set_refresh(); // USB plug/unplug changes the home layout.
+    }
 
-            if (refresh_screen == 1 && !settings_overlay_on) {
-                draw_screen();
+    if (menu_on && menu_timeout_time > 0 && screen_on && !screen_locked) {
+        // A finger held on the panel is continuous activity: reset the idle
+        // counter before decrementing so a long press cannot expire mid-gesture.
+        if (touch_down_state) menu_idle = menu_timeout_time;
+        if (menu_idle > 0) menu_idle--;
+        if (menu_idle == 0) {
+            ESP_LOGI("UI", "menu inactivity timeout, returning home");
+            menu_close_timeout();
+        }
+    }
+
+    if (display_state == 3) {
+        // Session time keeps its original meaning; it is only rendered on the
+        // connected home screen, never in Ready or in the settings menu.
+        second--;
+        if (second == -1) {
+            second = 59;
+            minute--;
+        }
+        if (minute == -1) {
+            minute = 0;
+            second = 0;
+            ESP_LOGI("CLOCK", "Time is up, restarting now..");
+            nvs_write();
+            fflush(stdout);
+            esp_restart();
+            return;
+        }
+        ui_dynamic_dirty |= UI_DIRTY_CLOCK;
+        if (nvs_check_stats_change()) ui_dynamic_dirty |= UI_DIRTY_STATS;
+        // Activity resets this timer on every input. Leaving a menu untouched
+        // still turns the screen off, protecting the battery from indefinite drain.
+        if (screensaver > 0 && charging == 0) {
+            screensaver--;
+            if (screensaver == 0) {
+                ui_auto_lock_before_sleep("screensaver");
+                ui_screen_off();
             }
-            
-            if (charging == 1 || OPTION_USE_SLEEP == 0) {
-                current_time = waiting_time + 2;
-            } else {
-                if (current_time == 0) {
-                    // deep sleep
-                    nvs_write();
-                    fflush(stdout);
-                    esp_bluedroid_disable();
-                    esp_bt_controller_disable();
-#if !CONFIG_IDF_TARGET_ESP32S3
-                    esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_SLOW_MEM, ESP_PD_OPTION_OFF);
-                    esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_FAST_MEM, ESP_PD_OPTION_OFF);
-#endif
-                    esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_OFF);
-                    esp_sleep_pd_config(ESP_PD_DOMAIN_XTAL, ESP_PD_OPTION_OFF);
-                    set_backlight(0); // backlight off during deep sleep
-                    esp_deep_sleep_start();
+        }
+        if (task_time % 10 == 0) nvs_write();
+    } else if (display_state == 1) {
+        // Connecting (state 2) is deliberately sleep-proof during pairing.
+        if (charging == 1 || OPTION_USE_SLEEP == 0) {
+            current_time = waiting_time;
+        } else {
+            if (current_time > 0) {
+                current_time--;
+                ui_dynamic_dirty |= UI_DIRTY_COUNTDOWN;
+            }
+            if (current_time == 0) {
+                // Arm the PWR wake source BEFORE touching the lock or the
+                // screen: on failure we stay awake with no lock applied and
+                // no off/on blink of the panel.
+                esp_err_t wake_err = ui_enable_pwr_wake();
+                if (wake_err != ESP_OK) {
+                    // Fail safe: never enter a wake-source-less sleep that
+                    // could leave the board unrecoverable without a power cycle.
+                    ESP_LOGE("CLOCK", "PWR wake setup failed: %s; staying awake", esp_err_to_name(wake_err));
+                    current_time = waiting_time; // back off rather than retry every second
+                    return;
                 }
+                ESP_LOGI("CLOCK", "Ready inactivity timeout, entering deep sleep");
+                ui_auto_lock_before_sleep("ready-depth-sleep");
+                ui_screen_off();
+                nvs_write();
+                fflush(stdout);
+                esp_bluedroid_disable();
+                esp_bt_controller_disable();
+                // Keep the ESP-IDF default ESP_PD_OPTION_AUTO for every power
+                // domain. Manual OFF calls without matching ON calls decrement
+                // the IDF reference counters and assert on ESP-IDF 5.3.
+                esp_deep_sleep_start();
+                return;
             }
         }
-        // Battery protection: cut the load if the cell gets critically low
-        // (deep discharge damages the LiPo / swelling risk). Skipped while
-        // charging (USB present) or if the ADC reads ~0 (no battery connected).
-        if (task_time % 5 == 0) {
-            uint32_t mv = calculate_battery();
-            if (!charging && mv > 2500 && mv < BATTERY_CUTOFF_MV) {
-                if (++low_batt_count >= 2) {
-                    ESP_LOGW("BATTERY", "vbat=%lu mV critically low: cutting power to protect the cell", (unsigned long) mv);
-                    if (screen_on == 1 && !menu_on) {
-                        TFT_fillRect(0, _height / 2 - 20, _width, 40, TFT_WHITE);
-                        TFT_setFont(MAIN_FONT, NULL);
-                        _fg = colors[2]; // red
-                        char msg[] = "BATT LOW";
-                        TFT_print(msg, (_width - TFT_getStringWidth(msg)) / 2, _height / 2 - TFT_getfontheight() / 2);
-                        _fg = colors[font_color];
-                    }
-                    nvs_write();
-                    fflush(stdout);
-                    vTaskDelay(2000 / portTICK_PERIOD_MS);
-#if CONFIG_EXAMPLE_DISPLAY_TYPE == 4
-                    gpio_hold_dis(POWER_LATCH_GPIO);
-                    gpio_set_level(POWER_LATCH_GPIO, 0); // board powers off on battery
-#endif
-                    set_backlight(0);
-                    esp_deep_sleep_start(); // fallback if still powered (USB)
-                }
-            } else {
-                low_batt_count = 0;
-            }
+    }
+}
+
+static void render_frame(void)
+{
+    // Atomically take the full-redraw request. Periodic dirty flags are owned
+    // by main_task and never require a full-screen white fill.
+    uint8_t full_dirty = ui_take_refresh();
+    uint8_t dynamic_dirty = ui_dynamic_dirty;
+    uint8_t battery_dirty = ui_battery_dirty;
+    ui_dynamic_dirty = 0;
+    ui_battery_dirty = 0;
+
+    static uint8_t last_mode = 255;
+    uint8_t mode;
+    if (!screen_on || backlight_level == 0) mode = 0;
+    else if (screen_locked) mode = 4;
+    else if (menu_on) mode = 1;
+    else if (settings_overlay_on) mode = 2;
+    else mode = 3;
+    uint8_t mode_changed = (mode != last_mode);
+    if (mode_changed) {
+        ESP_LOGI("UI", "render mode=%u", mode);
+        last_mode = mode;
+    }
+
+    if (mode == 0) {
+        if (ui_screen_dirty || mode_changed) {
+            display_clean();
+            ui_screen_dirty = 0;
         }
-        // draw the settings overlay on top of everything while active
-        if (screen_on == 1 && settings_overlay_on && !menu_on) {
-            draw_settings_overlay();
+        menu_refresh = 0;
+        overlay_refresh = 0;
+        return;
+    }
+
+    // Exactly one layer is eligible to draw during a frame. Mode transitions
+    // always force a full frame, even if a flag was consumed by another event.
+    if (mode == 4) {
+        if (lock_refresh || full_dirty || mode_changed) {
+            draw_lock_screen();
+            lock_refresh = 0;
+            lock_progress_dirty = 0;
+        } else if (lock_progress_dirty) {
+            draw_lock_progress();
+            lock_progress_dirty = 0;
         }
-        // full-screen settings menu (takes over the display while open)
-        if (screen_on == 1 && menu_on && menu_refresh) {
-            draw_menu();
+    } else if (mode == 1) {
+        if (menu_refresh || mode_changed) {
+            render_menu();
             menu_refresh = 0;
         }
-        refresh_screen = 0;
+    } else if (mode == 2) {
+        if (overlay_refresh || full_dirty || mode_changed) {
+            draw_settings_overlay();
+            overlay_refresh = 0;
+        }
+    } else if (full_dirty || mode_changed) {
+        render_home();
+    } else if (dynamic_dirty || battery_dirty) {
+        render_home_dynamic(dynamic_dirty, battery_dirty);
+    }
+}
+
+static void main_task(void *pvParameters) {
+    uint32_t task_time = 0;
+    int64_t last_tick_us = esp_timer_get_time();
+    charging_prev = charging;
+    current_time = waiting_time;
+    ui_set_refresh();
+    ui_screen_dirty = 1;
+
+    while (1) {
+        ui_event_t event;
+        if (ui_event_queue != NULL) {
+            while (xQueueReceive(ui_event_queue, &event, 0) == pdTRUE) {
+                ui_handle_event(&event);
+            }
+        }
+
+        int64_t now = esp_timer_get_time();
+        ui_update_lock_hold(now);
+        if (settings_overlay_hide_request) {
+            settings_overlay_hide_request = 0;
+            settings_overlay_on = 0;
+            overlay_refresh = 1;
+            ui_set_refresh();
+        }
+        if (settings_overlay_request) {
+            settings_overlay_request = 0;
+            // A companion-app overlay never covers the menu or lock screen.
+            if (screen_on && backlight_level > 0 && !menu_on && !screen_locked) {
+                settings_overlay_on = 1;
+                settings_overlay_until = now + 5000000LL;
+                screensaver = screensaver_time;
+                current_time = waiting_time;
+                overlay_refresh = 1;
+                ui_set_refresh();
+            }
+        }
+        if (settings_overlay_on && now >= settings_overlay_until) {
+            settings_overlay_on = 0;
+            overlay_refresh = 1;
+            ui_set_refresh();
+        }
+
+        if (now - last_tick_us >= 1000000LL) {
+            // Do not spiral after a long SPI/NVS operation; the next loop can
+            // still process input within one 50 ms scheduling slot.
+            last_tick_us = now;
+            task_time++;
+            ui_second_tick(task_time);
+        }
+
+        render_frame();
+        vTaskDelay(pdMS_TO_TICKS(50));
     }
 }
 
@@ -1674,127 +2576,39 @@ static void gpio_task(void* arg) {
     uint8_t pressed1 = 1;
     int64_t press0_time = 0;
     int64_t press1_time = 0;
+
     for (;;) {
-        if (xQueueReceive(gpio_evt_queue, &io_num, portMAX_DELAY)) {
-            //printf("GPIO[%d] intr, val: %d\n", io_num, gpio_get_level(io_num));
-            switch (io_num) {
-                case GPIO_INPUT_IO_0:
-                    // PLUS button: short press = open menu (or next/value+), long press = activate/confirm (or cycle color at home)
-                    if (screen_on == 1) {
-                        if (gpio_get_level(io_num) == 0) {
-                            if (pressed0 == 1) {
-                                pressed0 = 0;
-                                press0_time = esp_timer_get_time();
-                            }
-                        } else {
-                            if (pressed0 == 0) {
-                                if (menu_on) {
-                                    if (esp_timer_get_time() - press0_time >= 1200000) {
-                                        menu_activate();
-                                    } else {
-                                        menu_next();
-                                    }
-                                } else if (esp_timer_get_time() - press0_time >= 1200000) {
-                                    // long press at home: change color (previous behavior)
-                                    if (font_color < color_size - 1) {
-                                        font_color++;
-                                    } else {
-                                        font_color = 0;
-                                    }
-                                    _fg = colors[font_color];
-                                    pokemon_changed = 2000; //trigger update
-                                    refresh_screen = 1;
-                                    if (display_state == 3) {
-                                        pokemon_changed++;
-                                    }
-                                    nvs_write();
-                                } else {
-                                    // short press at home: open the on-screen menu
-                                    menu_open();
-                                }
-                            }
-                            pressed0 = 1;
-                        }
+        if (xQueueReceive(gpio_evt_queue, &io_num, portMAX_DELAY) != pdTRUE) continue;
+        int64_t now = esp_timer_get_time();
+        switch (io_num) {
+            case GPIO_INPUT_IO_0:
+                // Track both edges even while the screen is off, so a stale
+                // press can never become a long-press action on the next use.
+                if (gpio_get_level(io_num) == 0) {
+                    if (pressed0 == 1) {
+                        pressed0 = 0;
+                        press0_time = now;
                     }
-                    break;
-                case GPIO_INPUT_IO_1:
-                    // PWR button: short press cycles backlight 3->2->1->0->screen off,
-                    // long press toggles the screen on/off immediately
-                    if (gpio_get_level(io_num) == 0) {
-                        if (pressed1 == 1) {
-                            pressed1 = 0;
-                            press1_time = esp_timer_get_time();
-                        }
-                    } else {
-                        if (pressed1 == 0) {
-                            int64_t held = esp_timer_get_time() - press1_time;
-                            if (menu_on && held < 4000000) {
-                                if (held >= 1200000) {
-                                    menu_back(); // long = back / exit menu
-                                } else {
-                                    menu_prev(); // short = previous row / value-
-                                }
-                                pressed1 = 1;
-                                break;
-                            }
-                            if (held >= 4000000) {
-                                // very long press: power off — cut the battery latch
-                                // (on USB power VSYS stays on, only the screen goes off)
-                                ESP_LOGI("GPIO", "PWR held >= 4s: cutting power latch");
-                                screensaver = 0;
-                                screen_on = 0;
-                                settings_overlay_on = 0;
-#if CONFIG_EXAMPLE_DISPLAY_TYPE == 4
-                                gpio_hold_dis(POWER_LATCH_GPIO);
-                                gpio_set_level(POWER_LATCH_GPIO, 0);
-#endif
-                            } else if (held >= 1200000) {
-                                // long press: screen on/off toggle
-                                if (screen_on == 1) {
-                                    screensaver = 0;
-                                    screen_on = 0;
-                                    settings_overlay_on = 0;
-                                    menu_on = 0;
-                                } else {
-                                    screensaver = screensaver_time;
-                                    screen_on = 1;
-                                    backlight_level = 3;
-                                    pokemon_changed = 2000; //trigger update
-                                    refresh_screen = 1;
-                                }
-                            } else {
-                                // short press: cycle backlight level, then screen off
-                                if (screen_on == 0) {
-                                    screensaver = screensaver_time;
-                                    screen_on = 1;
-                                    backlight_level = 3;
-                                    pokemon_changed = 2000; //trigger update
-                                    refresh_screen = 1;
-                                } else if (backlight_level > 0) {
-                                    backlight_level--;
-                                } else {
-                                    screensaver = 0;
-                                    screen_on = 0;
-                                    settings_overlay_on = 0;
-                                    menu_on = 0;
-                                }
-                                if (screen_on == 1 && !menu_on) {
-                                    ui_show_settings_overlay();
-                                }
-                                nvs_write(); // persist backlight level
-                            }
-                            #if GPIO_OUTPUT_IO >= 0
-            gpio_set_level(GPIO_OUTPUT_IO, screen_on);
-#endif
-                            set_backlight(screen_on);
-                            if (screen_on == 0) {
-                                display_clean();
-                            }
-                        }
-                        pressed1 = 1;
+                } else if (pressed0 == 0) {
+                    int64_t held = now - press0_time;
+                    pressed0 = 1;
+                    ui_post_event(held >= 1200000 ? UI_EVT_PLUS_LONG : UI_EVT_PLUS_SHORT, 0, 0);
+                }
+                break;
+            case GPIO_INPUT_IO_1:
+                if (gpio_get_level(io_num) == 0) {
+                    if (pressed1 == 1) {
+                        pressed1 = 0;
+                        press1_time = now;
                     }
-                    break;
-            }
+                } else if (pressed1 == 0) {
+                    int64_t held = now - press1_time;
+                    pressed1 = 1;
+                    ui_event_type_t type = held >= 4000000 ? UI_EVT_PWR_OFF :
+                                           (held >= 1200000 ? UI_EVT_PWR_LONG : UI_EVT_PWR_SHORT);
+                    ui_post_event(type, 0, 0);
+                }
+                break;
         }
     }
 }
@@ -1901,6 +2715,7 @@ void nvs_read() {
             font_color = _font_color;
             ESP_LOGI("NVS", "Done");
         }
+        if (font_color < 0 || font_color >= color_size) font_color = 0;
         err = nvs_get_i8(my_handle, "minute", &_minute);
         if (err == ESP_OK) {
             minute = _minute;
@@ -1922,6 +2737,22 @@ void nvs_read() {
             backlight_level = _bkl;
             ESP_LOGI("NVS", "backlight level=%d", backlight_level);
         }
+        int8_t _screensaver = 30;
+        err = nvs_get_i8(my_handle, "screensaver", &_screensaver);
+        if (err == ESP_OK) screensaver_time = ss_opts[menu_seconds_index((uint8_t)_screensaver)];
+        int8_t _menu_timeout = 30;
+        err = nvs_get_i8(my_handle, "menu_to", &_menu_timeout);
+        if (err == ESP_OK) menu_timeout_time = ss_opts[menu_seconds_index((uint8_t)_menu_timeout)];
+        menu_idle = menu_timeout_time;
+        int8_t _auto_lock = 0;
+        err = nvs_get_i8(my_handle, "auto_lock", &_auto_lock);
+        if (err == ESP_OK && _auto_lock >= 0 && _auto_lock <= 1) auto_lock_enabled = (uint8_t)_auto_lock;
+        int8_t _language = UI_LANG_EN;
+        err = nvs_get_i8(my_handle, "lang", &_language);
+        if (err == ESP_OK && _language >= UI_LANG_EN && _language <= UI_LANG_FR) ui_language = (uint8_t)_language;
+        screensaver = screensaver_time;
+        ESP_LOGI("NVS", "lang=%u auto_lock=%u menu_timeout=%u screensaver=%u",
+                 ui_language, auto_lock_enabled, menu_timeout_time, screensaver_time);
 
         // Close
         nvs_close(my_handle);
@@ -1974,6 +2805,14 @@ void nvs_write() {
             if (err == ESP_OK) {
                 ESP_LOGI("NVS", "Done");
             }
+            err = nvs_set_i8(my_handle, "screensaver", (int8_t)screensaver_time);
+            if (err != ESP_OK) ESP_LOGW("NVS", "screensaver write failed: %s", esp_err_to_name(err));
+            err = nvs_set_i8(my_handle, "menu_to", (int8_t)menu_timeout_time);
+            if (err != ESP_OK) ESP_LOGW("NVS", "menu timeout write failed: %s", esp_err_to_name(err));
+            err = nvs_set_i8(my_handle, "auto_lock", (int8_t)auto_lock_enabled);
+            if (err != ESP_OK) ESP_LOGW("NVS", "auto lock write failed: %s", esp_err_to_name(err));
+            err = nvs_set_i8(my_handle, "lang", (int8_t)ui_language);
+            if (err != ESP_OK) ESP_LOGW("NVS", "language write failed: %s", esp_err_to_name(err));
 
             // Commit written value.
             // After setting any values, nvs_commit() must be called to ensure changes are written
@@ -2096,66 +2935,78 @@ void backlight_init(void) {
 }
 #endif
 
-// Turn the LCD backlight on/off together with the screen state;
-// when on, the current backlight_level (0..3) is applied.
-static void set_backlight(uint8_t on) {
+// Apply a specific duty without changing the persisted backlight_level. The
+// editor uses this for live preview; OK alone updates the saved level.
+static void set_backlight_level(uint8_t on, uint8_t level) {
+    uint8_t lvl = level > 3 ? 3 : level;
 #if PIN_NUM_BCKL > 0 && BACKLIGHT_USE_PWM
-    uint8_t lvl = backlight_level > 3 ? 3 : backlight_level;
     ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, on ? backlight_duty[lvl] : 0);
     ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
 #elif PIN_NUM_BCKL > 0
-    gpio_set_level(PIN_NUM_BCKL, on ? PIN_BCKL_ON : PIN_BCKL_OFF);
+    gpio_set_level(PIN_NUM_BCKL, (on && lvl > 0) ? PIN_BCKL_ON : PIN_BCKL_OFF);
+#else
+    (void)on;
+    (void)lvl;
 #endif
+}
+
+// Turn the LCD backlight on/off together with the screen state;
+// when on, the current backlight_level (0..3) is applied.
+static void set_backlight(uint8_t on) {
+    set_backlight_level(on, backlight_level);
 }
 
 // ---------------------------------------------------------------------------
 // On-screen settings overlay (shown for 5s after a button/app settings change)
 // ---------------------------------------------------------------------------
 void ui_show_settings_overlay(void) {
-    if (menu_on) return;
-    settings_overlay_on = 1;
-    settings_overlay_until = esp_timer_get_time() + 5000000LL;
+    // Called by the companion-app task; main_task owns the actual UI state.
+    settings_overlay_request = 1;
 }
 
 void ui_hide_settings_overlay(void) {
-    settings_overlay_on = 0;
-    refresh_screen = 1;
+    settings_overlay_hide_request = 1;
 }
 
 void draw_settings_overlay(void) {
     const control_settings_t *cs = control_get_settings();
-    uint16_t px = 6, py = 34, pw = _width - 12, ph = 172;
-    TFT_fillRect(px, py, pw, ph, TFT_WHITE);
-    TFT_drawRect(px, py, pw, ph, colors[font_color]);
-
-    _fg = colors[font_color];
+    color_t col = colors[font_color];
+    TFT_fillRect(0, 0, _width, _height, TFT_WHITE);
+    _fg = col;
     _bg = TFT_WHITE;
-    char title[] = "SETTINGS";
     TFT_setFont(MAIN_FONT, NULL);
-    TFT_print(title, (_width - TFT_getStringWidth(title)) / 2, py + 6);
-
+    ui_text_center(ui_tr("SETTINGS", "REGLAGES"), 6, _width - 16);
     TFT_setFont(DETAIL_FONT, NULL);
-    char buf[40];
-    int y = py + 38;
-    const char *bt = display_state == 3 ? "Connected" : (display_state == 2 ? "Connecting" : "Ready");
-    snprintf(buf, sizeof (buf), "BT    %s", bt);
-    TFT_print(buf, px + 8, y); y += 17;
+    TFT_drawFastHLine(4, 34, _width - 8, col);
+    TFT_drawRect(6, 40, _width - 12, 168, col);
+
+    char buf[96];
+    int y = 48;
+    const char *bt = display_state == 3 ? ui_tr("Connected", "Connecte")
+                   : (display_state == 2 ? ui_tr("Connecting", "Connexion")
+                                         : ui_tr("Ready", "Pret"));
+    snprintf(buf, sizeof(buf), "BT     %s", bt);
+    ui_text_limited(buf, 14, y, _width - 28); y += 19;
     uint32_t mv = calculate_battery();
-    snprintf(buf, sizeof (buf), "Batt  %u%% %lumV%s%s", battery_char_value[0], (unsigned long) mv,
-             charging ? " CHG" : "", (!charging && mv > 2500 && mv < BATTERY_WARN_MV) ? " LOW" : "");
-    TFT_print(buf, px + 8, y); y += 17;
-    snprintf(buf, sizeof (buf), "Conn  %u max", cs->max_connections);
-    TFT_print(buf, px + 8, y); y += 17;
-    snprintf(buf, sizeof (buf), "LED   %s", cs->led_enabled ? "on" : "off");
-    TFT_print(buf, px + 8, y); y += 17;
-    snprintf(buf, sizeof (buf), "Auto  %s%s", cs->autospin ? "spin" : "-", cs->catch_mode ? "+catch" : "");
-    TFT_print(buf, px + 8, y); y += 17;
-    snprintf(buf, sizeof (buf), "Log   %u", cs->log_level);
-    TFT_print(buf, px + 8, y); y += 17;
-    snprintf(buf, sizeof (buf), "Bkl   %u%s", backlight_level, backlight_level == 0 ? " (off)" : "");
-    TFT_print(buf, px + 8, y); y += 17;
-    snprintf(buf, sizeof (buf), "Dev   %d", device);
-    TFT_print(buf, px + 8, y);
+    snprintf(buf, sizeof(buf), "%-7s%u%% %lumV%s%s", ui_tr("Batt", "Bat"), battery_char_value[0], (unsigned long)mv,
+             charging ? ui_tr(" CHG", " CHARGE") : "", (!charging && mv > 2500 && mv < BATTERY_WARN_MV) ? ui_tr(" LOW", " BAS") : "");
+    ui_text_limited(buf, 14, y, _width - 28); y += 19;
+    snprintf(buf, sizeof(buf), "Conn   %u max", cs->max_connections);
+    ui_text_limited(buf, 14, y, _width - 28); y += 19;
+    snprintf(buf, sizeof(buf), "LED    %s", cs->led_enabled ? ui_tr("on", "oui") : ui_tr("off", "non"));
+    ui_text_limited(buf, 14, y, _width - 28); y += 19;
+    snprintf(buf, sizeof(buf), "Auto   %s%s", cs->autospin ? "spin" : "-", cs->catch_mode ? ui_tr("+catch", "+capture") : "");
+    ui_text_limited(buf, 14, y, _width - 28); y += 19;
+    snprintf(buf, sizeof(buf), "Log    %u", cs->log_level);
+    ui_text_limited(buf, 14, y, _width - 28); y += 19;
+    snprintf(buf, sizeof(buf), "%-7s%u%s", ui_tr("Bkl", "Lum"), backlight_level, backlight_level == 0 ? ui_tr(" off", " eteint") : "");
+    ui_text_limited(buf, 14, y, _width - 28); y += 19;
+    snprintf(buf, sizeof(buf), "%-7sP%d", ui_tr("Dev", "App"), device);
+    ui_text_limited(buf, 14, y, _width - 28);
+
+    _fg = col;
+    _bg = TFT_WHITE;
+    ui_text_center(ui_tr("Tap for full menu", "Toucher pour menu"), _height - 18, _width - 12);
 }
 
 void display_clean() {
@@ -2163,142 +3014,171 @@ void display_clean() {
 }
 
 void display_clean_status() {
-    TFT_fillRect(0, _height-20, _width, 20, TFT_WHITE);
+    TFT_fillRect(0, _height - 30, _width, 30, TFT_WHITE);
 }
 
 void display_clean_stats() {
-    TFT_fillRect(27, 7, 32, 14, TFT_WHITE);
-    TFT_fillRect(27+64, 7, 32, 14, TFT_WHITE);
-    TFT_fillRect(27+128, 7, 32, 14, TFT_WHITE);
+    TFT_fillRect(0, 30, _width, 44, TFT_WHITE);
 }
 
 void draw_screen() {
-    // Lines
     color_t col = colors[font_color];
-    uint8_t y = 14;
-    uint8_t x = 14;
-    
-    TFT_drawFastHLine(0, (y*2), _width, col);
-    TFT_drawFastHLine(0, _height - (y*2), _width, col);
-    
-    // Pokeball icon
-    TFT_drawCircle(x, y, 3, col);
-    TFT_drawCircle(x, y, 8, col);
-    
-    TFT_drawFastHLine(x - 8, y, 6, col);
-    TFT_drawFastHLine(x + 3, y, 6, col);
-    x += 64;
-    
-    // Cloud icon
-    TFT_drawArc(x - 1, y - 4, 4, 4, 270, 180, col, TFT_WHITE);
-    TFT_drawArc(x + 8, y - 2, 4, 4, 270, 180, col, TFT_WHITE);
-    TFT_drawArc(x - 5, y + 5, 4, 4, 0, 270, col, TFT_WHITE);
-    
-    TFT_drawFastHLine(x - 8, y - 1, 8, col);
-    TFT_drawFastHLine(x + 1, y + 1, 8, col);
-    TFT_drawFastHLine(x - 11, y + 2, 7, col);
-    x += 64;
-    
-    // Pokeball icon
-    TFT_drawCircle(x, y, 4, col);
-    TFT_drawCircle(x, y, 8, col);
-    
-    TFT_drawFastHLine(x - 8, y - 2, 5, col);
-    TFT_drawFastHLine(x - 8, y + 1, 5, col);
-    TFT_drawFastHLine(x + 3, y - 2, 5, col);
-    TFT_drawFastHLine(x + 3, y + 1, 5, col);
-    
-    TFT_fillRect(x - 8, y - 1, 18, 2, TFT_WHITE);
-    TFT_fillCircle(x, y, 1, col);
+    _fg = col;
+    _bg = TFT_WHITE;
+    TFT_setFont(DETAIL_FONT, NULL);
+    TFT_drawFastHLine(0, 26, _width, col);
+    TFT_drawFastHLine(0, _height - 30, _width, col);
+
+    // Three equal columns, derived from the actual display width.
+    const char *labels[3] = { ui_tr("CAUGHT", "PRIS"), ui_tr("FLED", "FUITES"), "STOPS" };
+    int column_width = _width / 3;
+    for (int i = 0; i < 3; i++) {
+        int center_x = i * column_width + column_width / 2;
+        ui_text_center_at(labels[i], center_x, 32, column_width - 6);
+    }
+}
+
+static void draw_countdown(void) {
+    if (display_state != 1 || !OPTION_USE_SLEEP) return;
+    char buf[16];
+    if (charging) snprintf(buf, sizeof(buf), "USB");
+    else snprintf(buf, sizeof(buf), "%us", current_time);
+    TFT_setFont(DETAIL_FONT, NULL);
+    _fg = colors[font_color];
+    _bg = TFT_WHITE;
+    TFT_print(buf, 8, _height - 18);
 }
 
 void draw_status() {
-    if (display_state_old != display_state) {
-        display_state_old = display_state;
-        display_clean_status();
-    }
-    char *str;
+    color_t col = colors[font_color];
+    _fg = col;
+    _bg = TFT_WHITE;
+    display_state_old = display_state;
+    display_state_ready = charging;
+
+    const char *state = display_state == 3 ? ui_tr("Connected", "Connecte") :
+                        (display_state == 2 ? ui_tr("Connecting", "Connexion") :
+                         (display_state == 1 ? ui_tr("Ready", "Pret") : "Sulpog"));
+    TFT_setFont(DETAIL_FONT, NULL);
+    ui_text_limited(state, 8, 6, _width - 72);
+
     if (display_state == 0) {
-        // Draw splash
         TFT_setFont(POKEMON48_FONT, NULL);
-        str = "Sulpog";
-        TFT_print(str, ((dispWin.x2 - dispWin.x1) / 2) - (TFT_getStringWidth(str) / 2), (dispWin.y2 - dispWin.y1) / 2 - (TFT_getfontheight() / 2));
-        return;
+        ui_text_center("Sulpog", 92, _width - 12);
     } else if (display_state == 1) {
-        // Ready state — clear the bottom strip every redraw so the countdown never smears
-        display_clean_status();
-        display_state_ready = charging;
-        char outbuf[16];
+        TFT_setFont(MAIN_FONT, NULL);
+        ui_text_center(ui_tr("Ready", "Pret"), 88, _width - 16);
         TFT_setFont(DETAIL_FONT, NULL);
-        int base_y = (_height - 14) - (TFT_getfontheight() / 2);
-        if (charging == 1 || OPTION_USE_SLEEP == 0) {
-            snprintf(outbuf, sizeof (outbuf), "Ready");
-            TFT_print(outbuf, (_width / 2) - (TFT_getStringWidth(outbuf) / 2), base_y);
-        } else {
-            // countdown at bottom-left, "Ready" right next to it
-            snprintf(outbuf, sizeof (outbuf), "%02d", current_time);
-            TFT_print(outbuf, 4, base_y);
-            int rx = 4 + TFT_getStringWidth(outbuf) + 8;
-            snprintf(outbuf, sizeof (outbuf), "Ready");
-            TFT_print(outbuf, rx, base_y);
-        }
-        return;
+        ui_text_center(ui_tr("Tap for settings", "Toucher pour reglages"), 126, _width - 16);
     } else if (display_state == 2) {
-        // Connecting
-        TFT_fillRect((_width / 2) - 20, _height * 0.7, 40, 13, TFT_WHITE);
+        TFT_setFont(MAIN_FONT, NULL);
+        ui_text_center(ui_tr("Connecting", "Connexion"), 92, _width - 16);
         TFT_setFont(DETAIL_FONT, NULL);
-        str = "Connecting";
-    } else {
-        // Connected
-        TFT_setFont(DETAIL_FONT, NULL);
-        str = "";
-        //TODO: draw bluetooth device name
+        ui_text_center(ui_tr("Please wait", "Veuillez patienter"), 130, _width - 16);
     }
-    TFT_print(str, (_width / 2) - (TFT_getStringWidth(str) / 2), (_height - 14) - (TFT_getfontheight() / 2));
+
+    // The only Ready countdown is in the bottom status bar.
+    draw_countdown();
+}
+
+static void draw_stat_values(void) {
+    _fg = colors[font_color];
+    _bg = TFT_WHITE;
+    int values[3] = {
+        pokemon_caught,
+        pokemon_seen - pokemon_caught,
+        pokestops
+    };
+    int column_width = _width / 3;
+    TFT_setFont(MAIN_FONT, NULL);
+    for (int i = 0; i < 3; i++) {
+        if (values[i] < 0) values[i] = 0;
+        char buf[16];
+        snprintf(buf, sizeof(buf), "%d", values[i]);
+        ui_text_center_at(buf, i * column_width + column_width / 2, 48, column_width - 8);
+    }
+}
+
+static void draw_session_clock(void) {
+    if (display_state != 3) return;
+    _fg = colors[font_color];
+    _bg = TFT_WHITE;
+    TFT_setFont(DIGITAL32_FONT, NULL);
+    char str[16];
+    snprintf(str, sizeof(str), "%02d:%02d", minute, second);
+    int width = TFT_getStringWidth(str);
+    // Digital32 gives every digit/colon the same 27px advance. TFT_print
+    // replaces each glyph cell (background + new pixels) in one transaction,
+    // so no white rectangle or full-region erase is needed once per second.
+    TFT_print(str, (_width - width) / 2, 104);
 }
 
 void draw_stats() {
-    //stats
-    if (nvs_check_stats_change() == 1 || display_state < 3 || refresh_screen == 1) {
+    draw_stat_values();
+    // Do not show a stale 60:00 session clock on Ready/Connecting screens.
+    if (display_state == 3) {
+        _fg = colors[font_color];
+        _bg = TFT_WHITE;
         TFT_setFont(DETAIL_FONT, NULL);
-
-        //draw catches
-        char outbuf[8];
-        snprintf(outbuf, sizeof (outbuf), "%u", pokemon_caught);
-        TFT_print(outbuf, 28, 9);
-        
-        //draw flees
-        char outbuf2[8];
-        snprintf(outbuf2, sizeof (outbuf2), "%u", pokemon_seen-pokemon_caught);
-        TFT_print(outbuf2, 28+64, 9);
-        
-        //draw stops
-        char outbuf3[8];
-        snprintf(outbuf3, sizeof (outbuf3), "%u", pokestops);
-        TFT_print(outbuf3, 28+128, 9);
+        ui_text_center("SESSION", 80, _width - 16);
+        draw_session_clock();
     }
-
-    //clock
-    //TFT_setFont(MAIN_FONT, NULL);
-    TFT_setFont(DIGITAL32_FONT, NULL);
-    char str[16];
-    snprintf(str, sizeof (str), "%02d:%02d", minute, second);
-    uint8_t ww = TFT_getStringWidth(str);
-    TFT_print(str, ((dispWin.x2 - dispWin.x1) / 2) - (ww / 2), (dispWin.y2 - dispWin.y1) / 2 - (TFT_getfontheight() / 2));
 }
 
 void draw_device() {
-	char str[5];
-    snprintf(str, sizeof (str), "%i", device);
-	TFT_setFont(DETAIL_FONT, NULL);
-	TFT_print(str, _width-10, (_height - 14) - (TFT_getfontheight() / 2));
+    char str[10];
+    snprintf(str, sizeof(str), "P%d", device);
+    TFT_setFont(DETAIL_FONT, NULL);
+    _fg = colors[font_color];
+    _bg = TFT_WHITE;
+    int width = TFT_getStringWidth(str);
+    TFT_print(str, _width - 8 - width, 6);
+}
+
+static void render_home(void) {
+    // A full frame is intentional: transitions cannot leave menu/overlay
+    // pixels or old LOW/battery/countdown fragments behind.
+    TFT_fillRect(0, 0, _width, _height, TFT_WHITE);
+    _fg = colors[font_color];
+    _bg = TFT_WHITE;
+    draw_screen();
+    draw_status();
+    draw_stats();
+    draw_device();
+    draw_battery();
+    _fg = colors[font_color];
+    _bg = TFT_WHITE;
+}
+
+static void render_home_dynamic(uint8_t dirty, uint8_t battery_dirty) {
+    color_t col = colors[font_color];
+    _fg = col;
+    _bg = TFT_WHITE;
+
+    if (dirty & UI_DIRTY_STATS) {
+        // Only the numeric values change; labels and separators stay untouched.
+        TFT_fillRect(0, 46, _width, 28, TFT_WHITE);
+        draw_stat_values();
+    }
+    if (dirty & UI_DIRTY_CLOCK) {
+        // Glyph cells are replaced directly: no central white flash at 1 Hz.
+        draw_session_clock();
+    }
+    if ((dirty & UI_DIRTY_COUNTDOWN) && display_state == 1) {
+        TFT_fillRect(0, _height - 30, 80, 30, TFT_WHITE);
+        TFT_drawFastHLine(0, _height - 30, 80, col);
+        draw_countdown();
+    }
+    if (battery_dirty) draw_battery();
+    _fg = col;
+    _bg = TFT_WHITE;
 }
 
 static adc_oneshot_unit_handle_t adc1_handle = NULL;
 
 uint32_t calculate_battery() {
     // Battery voltage in millivolts, measured on BATTERY_ADC_CHANNEL through
-    // the board's resistor divider (BATTERY_DIVIDER_COEF, x2 on the Waveshare).
+    // the board's resistor divider (BATTERY_DIVIDER_COEF, x3 on the Waveshare).
     uint32_t adc_reading = 0;
     uint8_t NO_OF_SAMPLES = 64;
     int raw = 0;
@@ -2366,54 +3246,62 @@ uint32_t calculate_battery() {
 }
 
 void draw_battery() {
-    //draw battery number
-    //TFT_setFont(DETAIL_FONT, NULL);
-    uint32_t adc_reading = calculate_battery();
+    color_t col = colors[font_color];
+    TFT_fillRect(_width - 76, _height - 30, 76, 30, TFT_WHITE);
+    TFT_drawFastHLine(_width - 76, _height - 30, 76, col);
+    uint32_t mv = calculate_battery();
+    int x = _width - 30;
+    int y = _height - 13;
+    int width = 24;
+    int height = 12;
+    int label_x = _width - 68;
 
-    // low battery warning next to the icon
-    if (!charging && adc_reading > 2500 && adc_reading < BATTERY_WARN_MV) {
-        TFT_setFont(DETAIL_FONT, NULL);
-        _fg = colors[2]; // red
-        char low[] = "LOW";
-        TFT_print(low, _width - 30 - TFT_getStringWidth(low) - 6, 14 - (TFT_getfontheight() / 2));
-        _fg = colors[font_color];
-    }
-
-    /*uint16_t length = snprintf(NULL, 0, "%u", adc_reading);
-    char* battery_str = malloc(length + 1);
-    snprintf(battery_str, length + 1, "%u", adc_reading);
-    uint8_t w = TFT_getStringWidth(battery_str);
-    uint8_t h = TFT_getfontheight(battery_str);
-    TFT_print(battery_str, _width - w - 3, _height - h - 5);
-    free(battery_str);*/
-
-    uint8_t x = _width - 30;
-    uint8_t y = 14;
-
-    uint8_t width = 24;
-    uint8_t height = 14;
-    // adc_reading is now the battery voltage in mV; map 3000..4200mV onto the icon
-    adc_reading = (adc_reading > 3000) ? adc_reading : 3000;
-    adc_reading = (adc_reading < 4200) ? adc_reading : 4200;
-    uint8_t part = ((float) (adc_reading - 3000) / (float) (4200 - 3000)) * (width - 4);
-
-    TFT_drawRect(x, y - (height / 2), width, height, colors[font_color]);
-    TFT_fillRect(x + width, (uint8_t) y - (height / 4), (uint8_t) (width / 8), (uint8_t) (height / 2), colors[font_color]);
-
-    TFT_fillRect(x + 2, y - (height / 2) + 2, part, height - 4, colors[font_color]);
-    color_t black = {255, 255, 255};
-    TFT_fillRect(x + 2 + part, y - (height / 2) + 2, (width - 4) - part, height - 4, black);
-
-    // lightning bolt while charging (white over a full-enough fill, dark otherwise)
+    TFT_setFont(DETAIL_FONT, NULL);
+    _bg = TFT_WHITE;
     if (charging) {
-        color_t bolt = (part > (width - 4) / 2) ? black : colors[font_color];
+        _fg = col;
+        TFT_print("CHG", label_x, _height - 28);
+    } else if (mv > 2500 && mv < BATTERY_WARN_MV) {
+        char low[8];
+        _fg = colors[2];
+        snprintf(low, sizeof(low), "%s", ui_tr("LOW", "BAS"));
+        TFT_print(low, label_x, _height - 28);
+    }
+    char percent[8];
+    snprintf(percent, sizeof(percent), "%u%%", battery_char_value[0]);
+    _fg = col;
+    TFT_print(percent, label_x, _height - 16);
+
+    uint32_t clamped = (mv > 3000) ? mv : 3000;
+    clamped = (clamped < 4200) ? clamped : 4200;
+    int part = (int)(((float)(clamped - 3000) / (float)(4200 - 3000)) * (width - 4));
+    int top = y - height / 2;
+
+    TFT_drawRect(x, top, width, height, col);
+    TFT_fillRect(x + width, y - height / 4, width / 8, height / 2, col);
+    TFT_fillRect(x + 2, top + 2, part, height - 4, col);
+    TFT_fillRect(x + 2 + part, top + 2, (width - 4) - part, height - 4, TFT_WHITE);
+
+    if (charging) {
+        color_t bolt = (part > (width - 4) / 2) ? TFT_WHITE : col;
         int cx = x + 2 + (width - 4) / 2;
-        int top = y - (height / 2) + 2;
         int mid = y;
-        int bot = y + (height / 2) - 2;
-        TFT_fillTriangle(cx - 4, top + 1, cx + 2, top + 1, cx - 1, mid + 1, bolt);
+        int bot = y + height / 2 - 2;
+        TFT_fillTriangle(cx - 4, top + 3, cx + 2, top + 3, cx - 1, mid + 1, bolt);
         TFT_fillTriangle(cx - 1, mid - 1, cx + 4, mid - 1, cx + 1, bot, bolt);
     }
+    _fg = col;
+    _bg = TFT_WHITE;
+}
+
+void draw_battery_critical(void) {
+    TFT_fillRect(0, 0, _width, _height, TFT_WHITE);
+    _bg = TFT_WHITE;
+    _fg = colors[2];
+    TFT_setFont(MAIN_FONT, NULL);
+    ui_text_center(ui_tr("BATT LOW", "BATT BASSE"), 88, _width - 16);
+    TFT_setFont(DETAIL_FONT, NULL);
+    ui_text_center(ui_tr("Powering off", "Arret en cours"), 128, _width - 16);
 }
 
 // =============================================================================
@@ -2421,6 +3309,7 @@ void draw_battery() {
 // =============================================================================
 
 void app_main() {
+    ui_restore_lock_state();
 #if CONFIG_EXAMPLE_DISPLAY_TYPE == 4
     // Battery power latch (BAT_EN on GPIO2): the PWR button only powers the
     // board momentarily through P-FET Q2; holding GPIO2 HIGH keeps VSYS on so
@@ -2454,13 +3343,24 @@ void app_main() {
     // no touch controller (plain LCD-1.54) this simply logs and the physical
     // buttons keep working alone.
     touch_available = touch_init() ? 1 : 0;
+    if (!touch_available && screen_locked) {
+        // Fail safe: never leave a buttons-only board trapped on a touch lock.
+        ESP_LOGW("UI", "touch unavailable after wake; clearing retained lock");
+        ui_store_lock_state(0);
+    }
 #if PIN_NUM_BCKL > 0 && BACKLIGHT_USE_PWM
     backlight_init(); // LEDC PWM on the backlight pin, applies backlight_level from NVS
 #endif
     ESP_LOGI("DISPLAY", "Trying to draw something..");
-    display_clean();
-    draw_status();
+    if (screen_locked) draw_lock_screen();
+    else {
+        display_clean();
+        draw_status();
+    }
     ESP_LOGI("DISPLAY", "Done");
+
+    // Input tasks post events here; main_task is the only UI state owner.
+    ui_event_queue = xQueueCreate(32, sizeof(ui_event_t));
 
     ESP_LOGI("GPIO", "Initialising button..");
     configure_gpio();
@@ -2498,7 +3398,7 @@ void app_main() {
 			ESP_LOGI("GPIO", "PWR pressed at boot (power-on): keeping profile %d", device);
 		}
 	}
-	draw_device();
+	if (!screen_locked) draw_device();
 #endif
 	
     /* Initialize NVS. */
@@ -2616,11 +3516,10 @@ void app_main() {
         ESP_LOGE(GATTS_TABLE_TAG, "set local  MTU failed, error code = %x", local_mtu_ret);
     }
     
-    if (xHandleMainTask == NULL) {
-        xTaskCreate(main_task, "main_task", 8192, NULL, 12, &xHandleMainTask);
-    }
-    
-    display_clean();
-    draw_screen();
     display_state = 1;
+    ui_set_refresh();
+    ui_screen_dirty = 1;
+    if (xHandleMainTask == NULL) {
+        xTaskCreate(main_task, "main_task", 10240, NULL, 12, &xHandleMainTask);
+    }
 }

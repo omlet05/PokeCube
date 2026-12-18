@@ -71,7 +71,7 @@
 // Battery voltage sense ADC channel (through a voltage divider on the board)
 #if CONFIG_EXAMPLE_DISPLAY_TYPE == 4
 // Waveshare ESP32-S3-LCD-1.54 (sku 33869): battery sense net BAT_ADC on
-// GPIO1 = ADC1_CH0, through a 1/2 divider (x2) to GND.
+// GPIO1 = ADC1_CH0, through a 1/3 divider (x3) to GND.
 // 12-bit reading is scaled >>2 to the 10-bit range used by BATTERY_MIN/MAX.
 #define BATTERY_ADC_CHANNEL ADC_CHANNEL_0
 #define BATTERY_DIVIDER_COEF 3
@@ -183,7 +183,7 @@ static void gpio_task(void* arg);
 
 // GPIO
 void configure_gpio();
-static void IRAM_ATTR gpio_isr_handler(void* arg);
+static void gpio_isr_handler(void* arg); // IRAM_ATTR is on the definition in pgpemu.c; keeping it off this declaration avoids the __COUNTER__-based ".iram1.N" section clash
 
 // NVS
 void nvs_init();
