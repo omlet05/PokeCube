@@ -2431,6 +2431,14 @@ static void gatts_profile_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_
 }
 
 static void gatts_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_if, esp_ble_gatts_cb_param_t *param) {
+    /* A connectable link stops advertising, but Bluedroid does not guarantee
+     * an ADV_STOP_COMPLETE event for that transition. Re-evaluate only after
+     * the link state update below. Keep start-pending set so duplicate GATT
+     * app copies of one physical event cannot queue duplicate starts. */
+    if (event == ESP_GATTS_CONNECT_EVT || event == ESP_GATTS_DISCONNECT_EVT) {
+        pgp_adv_active = false;
+    }
+
     bool control_handled = control_route_event(event, gatts_if, param);
     if (control_handled) {
         /* Control commands can change or clear profile slots on BTC. Keep the
@@ -2448,6 +2456,9 @@ static void gatts_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_
         if (event != ESP_GATTS_DISCONNECT_EVT ||
             profiles_get_slot(param->disconnect.conn_id) == NULL) {
             control_forget_pairings_idle();
+            if (event == ESP_GATTS_CONNECT_EVT || event == ESP_GATTS_DISCONNECT_EVT) {
+                pgp_start_advertising();
+            }
             return;
         }
     }
@@ -2480,6 +2491,9 @@ static void gatts_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_
         control_disconnect_finalize(param->disconnect.conn_id);
     } else {
         control_forget_pairings_idle();
+    }
+    if (event == ESP_GATTS_CONNECT_EVT || event == ESP_GATTS_DISCONNECT_EVT) {
+        pgp_start_advertising();
     }
 }
 
