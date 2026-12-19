@@ -122,6 +122,11 @@ const control_settings_t *control_get_settings(void);
 // returns a live pointer and is safe while BTC publishes a newer settings value.
 void control_get_settings_snapshot(control_settings_t *out);
 
+// BTC only: tracked Control links not currently represented by a game profile,
+// excluding shared conn_ids for the unique total. Disconnect teardown can make
+// this transiently nonzero; call control_disconnect_finalize() before publishing.
+int control_active_link_count(void);
+
 // Replace persisted settings (clamped to the frozen ranges) and apply side
 // effects (advertising refresh) on BTC. On firmware the request is copied and
 // marshaled with pgp_post_btc(), including when the caller is main_task.

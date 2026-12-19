@@ -43,17 +43,20 @@
 #define SCAN_RSP_CONFIG_FLAG        (1 << 1)
 
 #if CONFIG_EXAMPLE_DISPLAY_TYPE == 4
-// Waveshare ESP32-S3-LCD-1.54 (sku 33869): custom buttons PLUS=GPIO4, PWR=GPIO5
-// (BOOT=GPIO0 is reserved for the bootloader). No user LED on this board.
+// Waveshare ESP32-S3-LCD-1.54 (sku 33869): PLUS=GPIO4, PWR=GPIO5 and
+// BOOT/OK=GPIO0. GPIO0 keeps its bootloader strapping role during reset; the
+// application only reads it as a contextual OK button after boot.
 #define GPIO_INPUT_IO_0 4   // PLUS button
 #define GPIO_INPUT_IO_1 5   // PWR button
+#define GPIO_INPUT_IO_2 0   // BOOT button: short press = OK in the value editor
 #define GPIO_OUTPUT_IO -1
 #define POWER_LATCH_GPIO 2  // BAT_EN: drive HIGH to latch battery power (P-FET Q2);
                            // without it the board dies as soon as PWR is released on battery
 #else
-// TTGO T-Display
+// TTGO T-Display: no third button.
 #define GPIO_INPUT_IO_0 0
 #define GPIO_INPUT_IO_1 35
+#define GPIO_INPUT_IO_2 -1
 #define GPIO_OUTPUT_IO 4
 #endif
 
@@ -61,6 +64,13 @@
 #define GPIO_INPUT_PIN_SEL (1ULL<<GPIO_INPUT_IO_0) | (1ULL<<GPIO_INPUT_IO_1)
 #else
 #define GPIO_INPUT_PIN_SEL (1ULL<<GPIO_INPUT_IO_0)
+#endif
+// BOOT/OK is configured separately with pull-up only: unlike the other two
+// inputs, GPIO0 is a reset strapping pin and must never be pulled down here.
+#if GPIO_INPUT_IO_2 >= 0
+#define GPIO_OK_PIN_SEL (1ULL<<GPIO_INPUT_IO_2)
+#else
+#define GPIO_OK_PIN_SEL 0
 #endif
 #if GPIO_OUTPUT_IO >= 0
 #define GPIO_OUTPUT_PIN_SEL (1ULL<<GPIO_OUTPUT_IO)
@@ -76,10 +86,14 @@
 // 12-bit reading is scaled >>2 to the 10-bit range used by BATTERY_MIN/MAX.
 #define BATTERY_ADC_CHANNEL ADC_CHANNEL_0
 #define BATTERY_DIVIDER_COEF 3
+// ETA6098 STAT / CHG_STAT: low while charging, high-impedance when complete.
+// The official Waveshare BSP enables the ESP32 internal pull-up on GPIO3.
+#define BATTERY_CHG_STAT_GPIO 3
 #else
 // TTGO T-Display: battery sense on GPIO7 = ADC1_CH6
 #define BATTERY_ADC_CHANNEL ADC_CHANNEL_6
 #define BATTERY_DIVIDER_COEF 3
+#define BATTERY_CHG_STAT_GPIO -1
 #endif
 
 #define PATTERN_STOP_START 204

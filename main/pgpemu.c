@@ -106,26 +106,36 @@ color_t colors[] = {
 };
 
 // =============================================================================
-// UI THEMES (Classic / Pokédex)
+// UI THEMES
 // Selectable in Settings -> Theme (NVS key "theme"; a missing key defaults to
-// the Pokédex theme). Four choices: Classic / Pokedex / GB Red-Blue / GBC.
-// Colors are literal RGB in the same stored-value convention as the TFT_*
-// constants (the ST7789 runs with INVON, which corrects the panel glass:
-// stored values display as-is).
+// Pokedex). IDs 0..3 are frozen for backward compatibility; new themes are
+// appended only. These are original, era/device-inspired interpretations, not
+// exact reproductions of game interfaces. No external image assets are used.
+// Colors are literal RGB in the TFT stored-value convention (the ST7789 runs
+// with INVON, so stored values display as-is).
 //
-// Classic maps every helper onto the exact colors the UI used before themes
-// existed (TFT_WHITE background, colors[font_color] foreground/accent). Its
-// palette is preserved; the fixed PokeCube title is the intentional branding
-// exception to the old top-status layout. The three other themes
-// enable the chrome (header/footer bars + subtle grid) with their own
-// palettes; the GUI color remains meaningful as the color of the live stat
-// values and the session clock (secondary accents, lifted on dark themes).
+// Classic preserves the pre-theme white/GUI-color palette. Every other theme
+// enables chrome (header/footer bars + a subtle absolute-coordinate grid).
+// The GUI color still drives stat values and the session clock; outside
+// Classic it is mixed toward black/white only as much as needed for contrast.
 // =============================================================================
 enum {
     UI_THEME_CLASSIC = 0,
     UI_THEME_POKEDEX = 1,
-    UI_THEME_GB_RB   = 2,   // Game Boy Red/Blue (DMG-inspired)
-    UI_THEME_GBC     = 3    // Game Boy Color
+    UI_THEME_GB_RB   = 2,   // Game Boy Red/Blue hybrid
+    UI_THEME_GBC     = 3,   // Game Boy Color boot-screen interpretation
+    UI_THEME_DMG     = 4,   // four-shade Game Boy green
+    UI_THEME_RED     = 5,   // Gen I GBC Red
+    UI_THEME_BLUE    = 6,   // Gen I GBC Blue
+    UI_THEME_YELLOW  = 7,   // Gen I Yellow
+    UI_THEME_GOLD    = 8,   // Gen II Gold
+    UI_THEME_SILVER  = 9,   // Gen II Silver
+    UI_THEME_CRYSTAL = 10,  // Gen II Crystal
+    UI_THEME_RUBY    = 11,  // Gen III Ruby
+    UI_THEME_SAPPHIRE = 12, // Gen III Sapphire
+    UI_THEME_EMERALD = 13,  // Gen III Emerald
+    UI_THEME_PLATINUM = 14, // Gen IV Platinum
+    UI_THEME_COUNT
 };
 static uint8_t ui_theme = UI_THEME_POKEDEX; // NVS "theme" overrides at boot
 
@@ -136,42 +146,108 @@ static uint8_t ui_theme = UI_THEME_POKEDEX; // NVS "theme" overrides at boot
 static int ui_chrome_header_h = 0;  // accent header bar occupies y in [0, h)
 static int ui_chrome_footer_y = -1; // accent footer bar occupies y in [footer_y, _height)
 
-// Per-theme palette. Classic is special: its foreground/accent follow the
-// GUI color (colors[font_color]) exactly like the pre-theme firmware. `chrome`
-// enables the header/footer bars + grid;
-// `dark` marks dark backgrounds (GUI accents are lifted for readability).
 typedef struct {
+    const char *label;    // short enough for the 80 px menu value cell
+    const char *log_name; // stable ASCII log token
     color_t bg, grid, fg, accent, accent2, on_accent;
     bool chrome;
-    bool dark;
+    bool dark;            // stat accents mix toward white instead of black
 } ui_theme_def_t;
 
-static ui_theme_def_t ui_theme_def(void)
+static const ui_theme_def_t ui_theme_defs[UI_THEME_COUNT] = {
+    [UI_THEME_CLASSIC] = {
+        "Classic", "classic",
+        {252,252,252}, {252,252,252}, {0,0,0}, {0,0,0}, {0,0,0}, {252,252,252},
+        false, false
+    },
+    [UI_THEME_POKEDEX] = {
+        "Pokedex", "pokedex",
+        {220,238,242}, {197,221,227}, { 16, 38, 59}, {198, 40, 40}, { 11, 93,126}, {255,255,255},
+        true, false
+    },
+    [UI_THEME_GB_RB] = {
+        "GB R-B", "gb-rb",
+        {155,188, 15}, {139,172, 15}, { 15, 56, 15}, {198, 40, 40}, { 13, 71,161}, {255,255,255},
+        true, false
+    },
+    [UI_THEME_GBC] = {
+        "GBC", "gbc",
+        { 36, 28, 68}, { 50, 40, 86}, {244,241,222}, {123, 31,162}, {255,213, 74}, {255,255,255},
+        true, true
+    },
+    [UI_THEME_DMG] = {
+        "DMG", "dmg",
+        {155,188, 15}, {139,172, 15}, { 15, 56, 15}, { 48, 98, 48}, { 15, 56, 15}, {197,222,140},
+        true, false
+    },
+    [UI_THEME_RED] = {
+        "Red", "red",
+        {255,247,247}, {242,215,215}, { 24, 16, 16}, {148, 58, 58}, {  0,132,  0}, {255,255,255},
+        true, false
+    },
+    [UI_THEME_BLUE] = {
+        "Blue", "blue",
+        {244,248,255}, {215,227,244}, { 16, 39, 90}, {  0,  0,255}, {183, 28, 28}, {255,255,255},
+        true, false
+    },
+    [UI_THEME_YELLOW] = {
+        "Yellow", "yellow",
+        {255,253,231}, {240,230,140}, { 24, 24, 24}, {231,189, 74}, {  0, 90,141}, { 24, 24, 24},
+        true, false
+    },
+    [UI_THEME_GOLD] = {
+        "Gold", "gold",
+        {234,242,255}, {203,217,242}, { 33, 66,173}, {132,107, 33}, {231, 33, 16}, {255,255,255},
+        true, false
+    },
+    [UI_THEME_SILVER] = {
+        "Silver", "silver",
+        {238,240,247}, {212,213,226}, { 33, 66,173}, { 74, 78,105}, {  0, 99,123}, {255,255,255},
+        true, false
+    },
+    [UI_THEME_CRYSTAL] = {
+        "Crystal", "crystal",
+        {255,255,132}, {230,230,107}, { 62, 42,  0}, {115, 74,  0}, { 57, 57, 99}, {255,255,240},
+        true, false
+    },
+    [UI_THEME_RUBY] = {
+        "Ruby", "ruby",
+        {255,240,240}, {232,197,197}, { 90, 16, 24}, {183, 28, 28}, { 40, 53,109}, {255,255,255},
+        true, false
+    },
+    [UI_THEME_SAPPHIRE] = {
+        "Sapphire", "sapphire",
+        {238,241,255}, {203,210,238}, { 40, 53,109}, { 61, 81,167}, { 40, 53,109}, {255,255,255},
+        true, false
+    },
+    [UI_THEME_EMERALD] = {
+        "Emerald", "emerald",
+        {237,247,237}, {201,226,201}, { 23, 74, 44}, { 27, 94, 32}, {138, 75,  0}, {255,255,255},
+        true, false
+    },
+    [UI_THEME_PLATINUM] = {
+        "Platinum", "platinum",
+        { 32, 36, 43}, { 48, 54, 64}, {244,244,244}, { 95,107,122}, {197,179,230}, {255,255,255},
+        true, true
+    },
+};
+
+static ui_theme_def_t ui_theme_def_for(int theme)
 {
-    switch (ui_theme) {
-        case UI_THEME_POKEDEX:
-            // Red bars, pale cyan gridded screen, navy text, yellow accents.
-            return (ui_theme_def_t){ {216,238,242}, {197,223,229}, { 26, 34, 64},
-                                     {218, 41, 28}, {252,210, 40}, {252,252,252}, true, false };
-        case UI_THEME_GB_RB:
-            // Game Boy Red/Blue: DMG light-green screen, dark-green text,
-            // Pokémon Red bars/selected fills, Pokémon Blue secondary accents.
-            return (ui_theme_def_t){ {155,188, 15}, {138,170, 13}, { 15, 56, 15},
-                                     {198, 40, 40}, { 46, 84,190}, {252,252,252}, true, false };
-        case UI_THEME_GBC:
-            // Game Boy Color: dark indigo screen (GBC boot-screen vibe),
-            // soft-white text, magenta bars/fills, gold secondary accents.
-            return (ui_theme_def_t){ { 36, 28, 68}, { 50, 40, 86}, {238,240,224},
-                                     {224, 64,160}, {250,208, 64}, {252,252,252}, true, true };
-        case UI_THEME_CLASSIC:
-        default:
-            return (ui_theme_def_t){ TFT_WHITE, TFT_WHITE, colors[font_color],
-                                     colors[font_color], colors[font_color], TFT_WHITE, false, false };
+    if (theme == UI_THEME_CLASSIC) {
+        ui_theme_def_t def = ui_theme_defs[UI_THEME_CLASSIC];
+        def.fg = colors[font_color];
+        def.accent = colors[font_color];
+        def.accent2 = colors[font_color];
+        return def;
     }
+    if (theme < 0 || theme >= UI_THEME_COUNT) return ui_theme_defs[UI_THEME_POKEDEX];
+    return ui_theme_defs[theme];
 }
 
-static bool ui_chrome(void) { return ui_theme_def().chrome; }        // bars + grid (all but Classic)
-static bool ui_deck(void)   { return ui_theme == UI_THEME_POKEDEX; } // Pokédex logo/boot treatment
+static ui_theme_def_t ui_theme_def(void) { return ui_theme_def_for(ui_theme); }
+static bool ui_chrome(void) { return ui_theme_def().chrome; }
+static bool ui_deck(void)   { return ui_theme == UI_THEME_POKEDEX; }
 
 static color_t ui_bg(void)        { return ui_theme_def().bg; }
 static color_t ui_fg(void)        { return ui_theme_def().fg; }
@@ -180,30 +256,41 @@ static color_t ui_accent2(void)   { return ui_theme_def().accent2; }
 static color_t ui_on_accent(void) { return ui_theme_def().on_accent; }
 static color_t ui_grid(void)      { return ui_theme_def().grid; }
 
-// Stat values / session clock keep the GUI color as a secondary accent. On
-// dark backgrounds the raw GUI colors can be too dark to read, so they are
-// lifted toward white (hue preserved, minimum brightness guaranteed).
+// Gamma-2 approximate luminance, scaled to 0..65025. It is used only to
+// decide how far a GUI accent must move toward black/white; a small margin
+// over 4.5:1 leaves room for the approximation versus exact sRGB luminance.
+static uint32_t ui_luma_approx(color_t c)
+{
+    return (54u * c.r * c.r + 182u * c.g * c.g + 19u * c.b * c.b) / 255u;
+}
+
+static bool ui_stat_contrast_ok(color_t c, color_t bg)
+{
+    uint32_t a = ui_luma_approx(c);
+    uint32_t b = ui_luma_approx(bg);
+    uint32_t hi = a > b ? a : b;
+    uint32_t lo = a > b ? b : a;
+    return 2u * (hi + 3250u) >= 10u * (lo + 3250u); // target 5:1
+}
+
+// Stat values / session clock keep the GUI hue as a secondary accent. Classic
+// returns the exact legacy color. Other themes preserve the hue but mix toward
+// black on light screens or white on dark screens until the accent is readable.
 static color_t ui_stat_accent(void)
 {
     color_t c = colors[font_color];
-    if (ui_theme_def().dark) {
-        c.r = (uint8_t)(c.r / 2 + 128);
-        c.g = (uint8_t)(c.g / 2 + 128);
-        c.b = (uint8_t)(c.b / 2 + 128);
+    if (ui_theme == UI_THEME_CLASSIC) return c;
+    color_t bg = ui_bg();
+    color_t target = ui_theme_def().dark ? (color_t){255,255,255} : (color_t){0,0,0};
+    for (int i = 0; i < 8 && !ui_stat_contrast_ok(c, bg); i++) {
+        c.r = (uint8_t)((3u * c.r + target.r + 2u) / 4u);
+        c.g = (uint8_t)((3u * c.g + target.g + 2u) / 4u);
+        c.b = (uint8_t)((3u * c.b + target.b + 2u) / 4u);
     }
     return c;
 }
 
-// Short ASCII name for logs.
-static const char *ui_theme_name(void)
-{
-    switch (ui_theme) {
-        case UI_THEME_POKEDEX: return "pokedex";
-        case UI_THEME_GB_RB:   return "gb-rb";
-        case UI_THEME_GBC:     return "gbc";
-        default:               return "classic";
-    }
-}
+static const char *ui_theme_name(void) { return ui_theme_def().log_name; }
 
 // Text color for elements sitting on a chrome bar (Classic has no bars, so
 // this is simply the normal foreground there).
@@ -219,6 +306,19 @@ static color_t ui_zone_bg(int y)
         return ui_accent();
     }
     return ui_bg();
+}
+
+// Separators crossing a chrome bar use the bar foreground; separators on the
+// screen use the secondary accent. This keeps both zones readable instead of
+// requiring one color to contrast simultaneously with light and dark surfaces.
+static color_t ui_separator(int y)
+{
+    if (ui_chrome() &&
+        ((ui_chrome_header_h > 0 && y < ui_chrome_header_h) ||
+         (ui_chrome_footer_y >= 0 && y >= ui_chrome_footer_y))) {
+        return ui_on_accent();
+    }
+    return ui_accent2();
 }
 
 // Subtle 16px grid/scanlines, drawn at absolute coordinates so a regional
@@ -238,20 +338,45 @@ static void draw_grid_in(int x, int y, int w, int h)
 // the region gets the screen background plus its grid, then any chrome bar
 // intersecting it is repainted in the accent color (bars span full width).
 // In the Classic theme this is exactly the old plain white fill.
+static void ui_fill_content(int x, int y, int w, int h)
+{
+    if (w <= 0 || h <= 0) return;
+    TFT_fillRect(x, y, w, h, ui_bg());
+    draw_grid_in(x, y, w, h);
+}
+
 static void ui_fill_bg(int x, int y, int w, int h)
 {
-    TFT_fillRect(x, y, w, h, ui_bg());
-    if (!ui_chrome()) return;
-    draw_grid_in(x, y, w, h);
-    if (ui_chrome_header_h > 0 && y < ui_chrome_header_h) {
-        int hh = ui_chrome_header_h - y;
-        if (hh > h) hh = h;
-        TFT_fillRect(x, y, w, hh, ui_accent());
+    if (w <= 0 || h <= 0) return;
+    if (!ui_chrome()) {
+        TFT_fillRect(x, y, w, h, ui_bg());
+        return;
     }
-    if (ui_chrome_footer_y >= 0 && y + h > ui_chrome_footer_y) {
-        int fh = y + h - ui_chrome_footer_y;
-        if (fh > h) fh = h;
-        TFT_fillRect(x, y + h - fh, w, fh, ui_accent());
+
+    /* Chrome bars are opaque. Paint them directly instead of drawing a
+     * background and grid that would immediately be overwritten. Besides
+     * saving SPI transactions, this keeps small footer/header updates cheap. */
+    const int y_end = y + h;
+    int content_y = y;
+    if (ui_chrome_header_h > 0 && content_y < ui_chrome_header_h) {
+        int header_end = y_end < ui_chrome_header_h ? y_end : ui_chrome_header_h;
+        if (header_end > content_y) {
+            TFT_fillRect(x, content_y, w, header_end - content_y, ui_accent());
+            content_y = header_end;
+        }
+    }
+
+    int content_end = y_end;
+    if (ui_chrome_footer_y >= 0 && content_end > ui_chrome_footer_y) {
+        int footer_start = content_y > ui_chrome_footer_y ? content_y : ui_chrome_footer_y;
+        if (footer_start > content_y) {
+            ui_fill_content(x, content_y, w, footer_start - content_y);
+        }
+        if (y_end > footer_start) {
+            TFT_fillRect(x, footer_start, w, y_end - footer_start, ui_accent());
+        }
+    } else if (content_end > content_y) {
+        ui_fill_content(x, content_y, w, content_end - content_y);
     }
 }
 
@@ -278,6 +403,7 @@ typedef struct {
     uint8_t bda[PGP_BD_ADDR_LEN];
     uint32_t generation;
     pokecube_session_totals_t stats;
+    uint8_t active_connections;
     bool settings_valid;
     bool autospin;
     uint8_t catch_mode;
@@ -370,9 +496,14 @@ static const char *ui_tr(const char *english, const char *french)
 uint8_t waiting_time = 60;
 uint8_t current_time = 60;
 
+// Power management keeps the legacy high-voltage USB heuristic and additionally
+// honors the real charger STAT signal, so charging at 3.8 V also inhibits sleep.
+// The CHG/bolt indicator uses charge_stat_active alone (not the voltage heuristic).
 uint8_t charging = 0;
+static uint8_t charge_stat_active = 0;
 uint8_t screen_on = 1;
-uint8_t backlight_level = 3; // 0=off, 1..3 = PWM duty levels
+#define UI_BACKLIGHT_DEFAULT 1 // factory/wake fallback; valid NVS choices still win
+uint8_t backlight_level = UI_BACKLIGHT_DEFAULT; // 0=off, 1..3 = PWM duty levels
 
 // Manual screen lock. RTC_NOINIT keeps the lock across Ready deep sleep; the
 // magic distinguishes retained state from random memory after a power cycle.
@@ -468,6 +599,16 @@ static int     menu_first_row = 0;
 // onboard charger chip in hardware.)
 #define BATTERY_WARN_MV   3500
 #define BATTERY_CUTOFF_MV 3250
+#define BATTERY_EMPTY_MV  3000
+// Official Waveshare BSP stepped voltage estimate (not a coulomb counter).
+// The ETA6098 still handles the actual 4.2 V charge termination in hardware.
+#define BATTERY_LEVEL_20_MV 3520
+#define BATTERY_LEVEL_40_MV 3640
+#define BATTERY_LEVEL_60_MV 3760
+#define BATTERY_LEVEL_80_MV 3880
+#define BATTERY_FULL_MV   4000
+#define BATTERY_LEVEL_UPDATE_MV 100 // BSP-style hysteresis against step flapping
+#define BATTERY_LEGACY_CHG_MV 4150 // fallback only when CHG_STAT is unavailable
 #define UI_BATTERY_GAUGE_W 24
 static uint8_t low_batt_count = 0;
 uint8_t display_state = 0;
@@ -479,6 +620,7 @@ volatile uint8_t refresh_screen = 1;
 int8_t minute = 60;
 int8_t second = 0;
 int8_t charging_prev = 0;
+static int8_t charge_stat_prev = 0;
 int16_t battery_number = 0;
 
 static QueueHandle_t button_queue;
@@ -495,6 +637,7 @@ typedef enum {
     UI_EVT_PWR_SHORT,
     UI_EVT_PWR_LONG,
     UI_EVT_PWR_OFF,
+    UI_EVT_OK_SHORT,       // BOOT short: validate only while the editor shows OK
     UI_EVT_CONNECTING,
     UI_EVT_CONNECTED,
     UI_EVT_DISCONNECTED,
@@ -1002,6 +1145,13 @@ static int pgp_active_slot_count(void)
     return count;
 }
 
+// Unique physical links across game and Companion GATT profiles. The Control
+// helper excludes conn_ids already present in a game slot, preventing doubles.
+static int pgp_total_connection_count(void)
+{
+    return pgp_active_slot_count() + control_active_link_count();
+}
+
 static bool pgp_any_game_link_done(void)
 {
     for (int i = 0; i < PGP_MAX_SLOTS; i++) {
@@ -1020,6 +1170,7 @@ static void pgp_ui_publish(uint16_t conn_id)
     pgp_ui_state_snapshot_t next = { 0 };
     next.conn_id = PGP_CONN_ID_EMPTY;
     next.slot = -1;
+    next.active_connections = (uint8_t)pgp_total_connection_count();
 
     int idx = pgp_slot_index(conn_id);
     if (idx < 0) {
@@ -1071,6 +1222,7 @@ static void pgp_ui_publish(uint16_t conn_id)
                        pgp_ui_snapshot.slot != next.slot ||
                        pgp_ui_snapshot.generation != next.generation ||
                        memcmp(pgp_ui_snapshot.bda, next.bda, PGP_BD_ADDR_LEN) != 0 ||
+                       pgp_ui_snapshot.active_connections != next.active_connections ||
                        pgp_ui_snapshot.settings_valid != next.settings_valid ||
                        pgp_ui_snapshot.autospin != next.autospin ||
                        pgp_ui_snapshot.catch_mode != next.catch_mode;
@@ -1616,8 +1768,8 @@ static bool ble_is_bonded(const esp_bd_addr_t bda) {
 }
 
 /* BTC only. This is the single PGP advertising gate: no empty MAC, honor
- * adv_enabled, and stop at the configured active-connection target. Forget
- * pairings also closes the gate while its disconnect/erase sequence runs. */
+ * adv_enabled, and stop at the configured unique physical-connection target
+ * (game + Companion). Forget pairings also closes the gate during erase. */
 static bool pgp_advertising_should_start(void)
 {
     const control_settings_t *settings = control_get_settings();
@@ -1625,7 +1777,7 @@ static bool pgp_advertising_should_start(void)
     if (max_connections < PGP_MAX_CONNECTIONS_MIN) max_connections = PGP_MAX_CONNECTIONS_MIN;
     if (max_connections > PGP_MAX_CONNECTIONS_MAX) max_connections = PGP_MAX_CONNECTIONS_MAX;
     return !control_forget_pairings_pending() && pgp_keys_valid && settings->adv_enabled &&
-           pgp_active_slot_count() < max_connections;
+           pgp_total_connection_count() < max_connections;
 }
 
 /* Request a stop through the same BTC-owned state machine as the gate. The
@@ -2365,11 +2517,9 @@ static void gatts_profile_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_
             }
             pgp_secure_zero(cached_bda, sizeof(cached_bda));
             pgp_handshake_reconcile();
-            pgp_ui_publish(PGP_CONN_ID_EMPTY);
-            pgp_ui_connection_state_publish();
-            /* Session teardown changes no UI setting; per-BDA lifetime data is
-             * flushed by its owning module. Never block BTC on a legacy UI blob. */
-            pgp_start_advertising();
+            /* The outer gatts_event_handler publishes and re-evaluates the
+             * radio only after control_disconnect_finalize(). Publishing here
+             * would briefly count this dead shared link as Control-only. */
             break;
         }
 
@@ -2485,8 +2635,18 @@ static void gatts_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_
     } while (0);
     if (event == ESP_GATTS_DISCONNECT_EVT) {
         /* Emit GAME_DISCONNECTED and profiles_stop() have run before this
-         * point. Duplicate app copies are harmless and idempotent. */
+         * point. Duplicate app copies are harmless and idempotent. Publish
+         * only after Control teardown: a shared game+Companion link must never
+         * produce an intermediate snapshot with a stale connection total after
+         * its game slot was freed but its dead Control entry still remained. */
         control_disconnect_finalize(param->disconnect.conn_id);
+        pgp_ui_publish(pgp_ui_selected_conn_id);
+        /* The Control app copy can arrive before the game callback. Do not
+         * republish CONNECTED/CONNECTING while that dying game slot is still
+         * allocated; the game-copy tail publishes the final state instead. */
+        if (profiles_get_slot(param->disconnect.conn_id) == NULL) {
+            pgp_ui_connection_state_publish();
+        }
     } else {
         control_forget_pairings_idle();
     }
@@ -2647,7 +2807,7 @@ static void ui_lock_screen(void)
     settings_overlay_hide_request = 0;
     screen_on = 1;
     bool restore_visible_backlight = (backlight_level == 0);
-    if (restore_visible_backlight) backlight_level = 3;
+    if (restore_visible_backlight) backlight_level = UI_BACKLIGHT_DEFAULT;
     set_backlight(1);
     if (restore_visible_backlight) nvs_request_write();
     lock_refresh = 1;
@@ -2716,9 +2876,9 @@ static void ui_screen_on(void)
     screen_on = 1;
     // Manual power-off stores level 0 and therefore wakes at the visible
     // default. Screensaver/lock wake preserves a nonzero saved level. The
-    // exceptional 0 -> 3 wake default is saved here, on every wake path.
+    // exceptional 0 -> UI_BACKLIGHT_DEFAULT wake is saved on every wake path.
     bool restore_visible_backlight = (backlight_level == 0);
-    if (restore_visible_backlight) backlight_level = 3;
+    if (restore_visible_backlight) backlight_level = UI_BACKLIGHT_DEFAULT;
     if (restore_visible_backlight) nvs_request_write();
     screensaver = screensaver_time;
     current_time = waiting_time;
@@ -2737,6 +2897,7 @@ static void ui_screen_on(void)
 //  PLUS long   = activate row (enter edit / execute) / confirm edit
 //  PWR  short  = previous row / value-
 //  PWR  long   = back (cancel edit) / exit menu   (>=4s = power off, always)
+//  BOOT short  = OK in the value editor only; inert on every other screen
 // =============================================================================
 enum {
     M_BACKLIGHT, M_MAXCONN, M_LED, M_AUTOSPIN, M_AUTOCATCH, M_LOGLVL, M_ADV,
@@ -2784,7 +2945,7 @@ static int menu_maxval(int row) {
         case M_AUTOCATCH: return PGP_CATCH_NEW_ONLY;
         case M_LED: case M_AUTOSPIN: case M_ADV:
         case M_LANGUAGE: case M_AUTOLOCK: return 1;
-        case M_THEME:    return UI_THEME_GBC; // Classic / Pokedex / GB Red-Blue / GBC
+        case M_THEME:    return UI_THEME_COUNT - 1;
         case M_LOGLVL:    return PGP_LOG_LEVEL_MAX;
         case M_PROFILE:   return PGP_SLOT_COUNT - 1;
         case M_COLOR:     return color_size - 1;
@@ -2828,6 +2989,7 @@ static void ui_poll_snapshot_revisions(void)
     }
     if (settings_revision != ui_settings_revision_seen) {
         ui_settings_revision_seen = settings_revision;
+        ui_dynamic_dirty |= UI_DIRTY_COUNTDOWN; // active/max connection count
         if (menu_on) menu_values_dirty = 1;
         if (settings_overlay_on) overlay_refresh = 1;
     }
@@ -2848,7 +3010,10 @@ static void ui_poll_control_settings(void)
         current.adv_enabled == ui_control_settings_seen.adv_enabled) {
         return;
     }
+    bool connection_limit_changed =
+        current.max_connections != ui_control_settings_seen.max_connections;
     ui_control_settings_seen = current;
+    if (connection_limit_changed) ui_dynamic_dirty |= UI_DIRTY_COUNTDOWN;
     // Only value cells can change. In particular, do not repaint menu title,
     // separators, buttons or chrome for a companion/BTC settings update.
     if (menu_on) menu_values_dirty = 1;
@@ -2899,12 +3064,7 @@ static void menu_value_str(int row, int v, char *buf, size_t n) {
             snprintf(buf, n, "%s", v == UI_LANG_FR ? "Francais" : "English");
             break;
         case M_THEME:
-            switch (v) {
-                case UI_THEME_POKEDEX: snprintf(buf, n, "Pokedex"); break;
-                case UI_THEME_GB_RB:   snprintf(buf, n, "GB Red-Blue"); break;
-                case UI_THEME_GBC:     snprintf(buf, n, "GBC"); break;
-                default:               snprintf(buf, n, "Classic"); break;
-            }
+            snprintf(buf, n, "%s", ui_theme_def_for(v).label);
             break;
         case M_PROFILE:
             // Empty slots are labelled instead of offered as a number.
@@ -3048,7 +3208,7 @@ static void menu_apply(int row, int v) {
             // A theme change recolors every layer. OK queues the per-key save;
             // the edit->list transition requests exactly one full repaint, and
             // a later menu->Home transition repaints the underlying Home layer.
-            if (v < UI_THEME_CLASSIC || v > UI_THEME_GBC) v = UI_THEME_POKEDEX;
+            if (v < UI_THEME_CLASSIC || v >= UI_THEME_COUNT) v = UI_THEME_POKEDEX;
             ui_theme = (uint8_t)v;
             nvs_request_write();
             ESP_LOGI("UI", "theme=%s", ui_theme_name());
@@ -3426,7 +3586,7 @@ static void draw_menu(void) {
     menu_first_row = menu_compute_first();
     ui_text_limited(ui_tr("SETTINGS", "REGLAGES"), 8, 6, 112);
     draw_menu_page_indicator();
-    TFT_drawFastHLine(4, 24, _width - 8, ui_accent2());
+    TFT_drawFastHLine(4, 24, _width - 8, ui_separator(24));
 
     for (int i = 0; i < MENU_VISIBLE && (menu_first_row + i) < M_COUNT; i++) {
         draw_menu_row(menu_first_row + i, MENU_Y0 + i * MENU_ROWH);
@@ -3478,7 +3638,7 @@ static void draw_menu_edit(void) {
     _fg = ui_fg();
     _bg = ui_bg();
     TFT_setFont(DETAIL_FONT, NULL);
-    TFT_drawFastHLine(4, 32, _width - 8, ui_accent2());
+    TFT_drawFastHLine(4, 32, _width - 8, ui_separator(32));
     ui_text_center(menu_label(menu_index), 44, _width - 16);
 
     draw_menu_edit_value();
@@ -3489,7 +3649,8 @@ static void draw_menu_edit(void) {
     _fg = ui_fg();
     _bg = ui_bg();
     TFT_setFont(DETAIL_FONT, NULL);
-    ui_text_center(ui_tr("PWR long = Back", "PWR long = Retour"), _height - 18, _width - 12);
+    ui_text_center(ui_tr("BOOT=OK  PWR long=Back", "BOOT=OK  PWR long=Retour"),
+                   _height - 18, _width - 12);
 }
 
 static void draw_menu_confirm(void) {
@@ -3502,7 +3663,7 @@ static void draw_menu_confirm(void) {
     _fg = ui_fg();
     _bg = ui_bg();
     TFT_setFont(DETAIL_FONT, NULL);
-    TFT_drawFastHLine(4, 32, _width - 8, ui_accent2());
+    TFT_drawFastHLine(4, 32, _width - 8, ui_separator(32));
     TFT_setFont(MAIN_FONT, NULL);
     const char *message = menu_confirm == MENU_CONFIRM_POWEROFF
                               ? ui_tr("Power off?", "Eteindre?")
@@ -3547,8 +3708,8 @@ static void stat_values(int values[3])
 // behind the icon, used for the cutouts (button face / pin hole) so the icon
 // sits correctly on the screen background or on a chrome bar.
 
-// Caught: a Poké Ball (outline, equator band, ring button). Also reused as
-// the Pokédex logo on the Home header bar and the boot splash.
+// Caught: a Poké Ball (outline, equator band, ring button). Also reused on
+// the lock screen and the Pokedex boot splash.
 static void draw_icon_pokeball(int cx, int cy, int r, color_t col, color_t bg)
 {
     int btn = r / 3; // center button radius
@@ -3573,6 +3734,63 @@ static void draw_icon_pin(int cx, int cy, color_t col, color_t bg)
     TFT_fillTriangle(cx, cy + 10, cx - 5, cy, cx + 5, cy, col);
     TFT_fillCircle(cx, cy - 3, 6, col);
     TFT_fillCircle(cx, cy - 3, 2, bg); // hole
+}
+
+// Small Master Ball for the left of the Home title: purple upper half with a
+// symmetric white M, light lower half, dark equator and center button. A light
+// outer halo separates the purple from the Pokedex red bar. Scanline fills keep
+// the shape circular without any external/copyrighted image asset.
+static void draw_icon_masterball(int cx, int cy, int r)
+{
+    const color_t purple = {128,61,171};
+    const color_t light = {244,244,244};
+    const color_t dark = {59,35,70};
+    const color_t white = {255,255,255};
+
+    TFT_fillCircle(cx, cy, r + 1, light); // high-contrast halo on the red bar
+    for (int dy = -r; dy <= r; dy++) {
+        int span = 0;
+        while ((span + 1) * (span + 1) + dy * dy <= r * r) span++;
+        color_t fill = dy < 0 ? purple : (dy > 0 ? light : dark);
+        TFT_drawFastHLine(cx - span, cy + dy, 2 * span + 1, fill);
+    }
+    TFT_drawCircle(cx, cy, r, dark);
+    TFT_drawFastHLine(cx - r, cy, 2 * r + 1, dark);
+    TFT_fillCircle(cx, cy, 3, dark);
+    TFT_fillCircle(cx, cy, 2, light);
+
+    /* Explicit symmetric pixels avoid TFT_drawLine's vertical endpoint and
+     * Bresenham asymmetry at this tiny size. This 9x4 M stays entirely on the
+     * purple half (no white-on-halo top row) and ends above the button. */
+    int left = cx - 4;
+    int right = cx + 4;
+    int top = cy - 7;
+    TFT_drawFastVLine(left, top, 4, white);
+    TFT_drawFastVLine(right, top, 4, white);
+    for (int dy = 0; dy <= 2; dy++) {
+        int offset = 3 - dy;
+        TFT_drawFastHLine(cx - offset, top + dy, 1, white);
+        TFT_drawFastHLine(cx + offset, top + dy, 1, white);
+    }
+    TFT_drawFastHLine(cx, top + 3, 1, white);
+}
+
+// Physical-Pokedex cues on the fixed Home/boot header: the Master Ball and the
+// red/yellow/green indicator trio. The header is not part of any regional
+// dirty region, so dynamic Home updates cannot erase it.
+static void draw_pokedex_header_decor(void)
+{
+    const color_t indicator_rim = {90,20,20};
+    const color_t lights[3] = {
+        {255,82,82}, {255,213,74}, {76,175,80}
+    };
+
+    draw_icon_masterball(17, 13, 9);
+    for (int i = 0; i < 3; i++) {
+        int x = 140 + i * 14;
+        TFT_fillCircle(x, 13, 4, indicator_rim);
+        TFT_fillCircle(x, 13, 3, lights[i]);
+    }
 }
 
 // The three stat columns: icon on top, numeric value below, no text labels.
@@ -3640,7 +3858,7 @@ static void draw_lock_screen(void)
     // text labels, numeric values below each icon. Included in every full
     // lock redraw so the icons can never go missing.
     draw_lock_stats();
-    TFT_drawFastHLine(0, LOCK_SEPARATOR_Y, _width, ui_accent2());
+    TFT_drawFastHLine(0, LOCK_SEPARATOR_Y, _width, ui_separator(LOCK_SEPARATOR_Y));
     _fg = ui_fg();
     _bg = ui_bg();
     TFT_setFont(MAIN_FONT, NULL);
@@ -3958,6 +4176,20 @@ static void auto_button_task(void *pvParameters) {
     }
 }
 
+static void ui_handle_ok(void)
+{
+    if (screen_locked || !screen_on || backlight_level == 0) return;
+
+    /* Deliberately contextual: BOOT validates only the editor's visible OK
+     * button. It never activates list rows or the destructive YES/OUI button
+     * on Power off / Restart confirmations. PLUS long keeps its old behavior.
+     * Outside the editor it is completely inert, including activity timers. */
+    if (!menu_on || !menu_edit || menu_confirm != MENU_CONFIRM_NONE) return;
+    ui_note_activity();
+    ESP_LOGI("UI", "BOOT OK row=%d", menu_index);
+    menu_activate();
+}
+
 static void ui_handle_plus(bool long_press)
 {
     if (screen_locked) return;
@@ -4033,7 +4265,7 @@ static void ui_handle_pwr_long(void)
         ui_screen_off();
         nvs_request_write();
     } else {
-        // ui_screen_on() queues a write only for the exceptional 0 -> 3 wake.
+        // ui_screen_on() queues a write only for the exceptional 0 -> default wake.
         ui_screen_on();
     }
 }
@@ -4044,7 +4276,7 @@ static void ui_handle_event(const ui_event_t *event)
         case UI_EVT_TOUCH_WAKE:
             // Two-tap-to-wake completed while the LCD was off. Same wake path
             // as PWR: ui_screen_on() applies the saved backlight level (a
-            // saved level of 0 wakes at the visible default 3). When
+            // saved level of 0 wakes at the visible factory default). When
             // screen_locked is set this only lights the panel on the lock
             // screen - the continuous 2s hold is still required to unlock,
             // and the gesture posted no UI_EVT_TOUCH so no hold was started.
@@ -4076,6 +4308,9 @@ static void ui_handle_event(const ui_event_t *event)
                 ESP_LOGI("UI", "unlock hold cancelled at %u%%", lock_progress);
                 ui_cancel_lock_hold();
             }
+            break;
+        case UI_EVT_OK_SHORT:
+            ui_handle_ok();
             break;
         case UI_EVT_PLUS_SHORT:
         case UI_EVT_PLUS_LONG:
@@ -4200,6 +4435,18 @@ static void ui_second_tick(uint32_t task_time)
         } else {
             low_batt_count = 0;
         }
+    }
+    if (charge_stat_prev != charge_stat_active) {
+        // STAT can toggle while the combined power heuristic stays high (for
+        // example at end-of-charge above 4.15 V). Refresh CHG/bolt/overlay even
+        // when there is no combined-power transition.
+        if (!battery_sampled) {
+            ui_battery_mv = calculate_battery();
+            battery_sampled = 1;
+        }
+        charge_stat_prev = charge_stat_active;
+        ui_battery_dirty = 1;
+        if (settings_overlay_on) overlay_refresh = 1;
     }
     if (charging_prev != charging) {
         if (!battery_sampled) ui_battery_mv = calculate_battery();
@@ -4368,6 +4615,7 @@ static void main_task(void *pvParameters) {
     uint32_t task_time = 0;
     int64_t last_tick_us = esp_timer_get_time();
     charging_prev = charging;
+    charge_stat_prev = charge_stat_active;
     current_time = waiting_time;
     ui_set_refresh();
     ui_screen_dirty = 1;
@@ -4428,6 +4676,10 @@ static void gpio_task(void* arg) {
     uint8_t pressed1 = 1;
     int64_t press0_time = 0;
     int64_t press1_time = 0;
+#if GPIO_INPUT_IO_2 >= 0
+    uint8_t pressed2 = 1;
+    int64_t press2_time = 0;
+#endif
 
     for (;;) {
         if (xQueueReceive(gpio_evt_queue, &io_num, portMAX_DELAY) != pdTRUE) continue;
@@ -4461,6 +4713,22 @@ static void gpio_task(void* arg) {
                     ui_post_event(type, 0, 0);
                 }
                 break;
+#if GPIO_INPUT_IO_2 >= 0
+            case GPIO_INPUT_IO_2:
+                if (gpio_get_level(io_num) == 0) {
+                    if (pressed2 == 1) {
+                        pressed2 = 0;
+                        press2_time = now;
+                    }
+                } else if (pressed2 == 0) {
+                    int64_t held = now - press2_time;
+                    pressed2 = 1;
+                    /* A long BOOT press is intentionally inert. Holding BOOT
+                     * during reset still selects the ROM bootloader. */
+                    if (held < 1200000) ui_post_event(UI_EVT_OK_SHORT, 0, 0);
+                }
+                break;
+#endif
         }
     }
 }
@@ -4480,6 +4748,21 @@ void configure_gpio() {
     if (error != ESP_OK) {
         printf("error configuring inputs \n");
     }
+
+#if GPIO_OK_PIN_SEL != 0
+    /* BOOT/GPIO0 is a strapping input. Use the official active-low pull-up
+     * arrangement only; never enable its internal pull-down. This separate
+     * configuration leaves the established PLUS/PWR electrical setup intact. */
+    io_conf.intr_type = GPIO_INTR_ANYEDGE;
+    io_conf.pin_bit_mask = GPIO_OK_PIN_SEL;
+    io_conf.mode = GPIO_MODE_INPUT;
+    io_conf.pull_down_en = 0;
+    io_conf.pull_up_en = 1;
+    error = gpio_config(&io_conf);
+    if (error != ESP_OK) {
+        printf("error configuring BOOT/OK input \n");
+    }
+#endif
 
 #if GPIO_OUTPUT_PIN_SEL != 0
     io_conf.intr_type = GPIO_INTR_DISABLE;
@@ -4506,6 +4789,9 @@ void configure_gpio() {
     gpio_isr_handler_add(GPIO_INPUT_IO_0, gpio_isr_handler, (void*) GPIO_INPUT_IO_0);
 #if GPIO_INPUT_IO_1 >= 0
     gpio_isr_handler_add(GPIO_INPUT_IO_1, gpio_isr_handler, (void*) GPIO_INPUT_IO_1);
+#endif
+#if GPIO_INPUT_IO_2 >= 0
+    gpio_isr_handler_add(GPIO_INPUT_IO_2, gpio_isr_handler, (void*) GPIO_INPUT_IO_2);
 #endif
 }
 
@@ -4572,7 +4858,7 @@ static uint32_t nvs_committed_sequence; // protected by nvs_io_mutex
 static int8_t ui_nvs_default(uint8_t field)
 {
     switch (field) {
-        case UI_NVS_BACKLIGHT:    return 3;
+        case UI_NVS_BACKLIGHT:    return UI_BACKLIGHT_DEFAULT;
         case UI_NVS_SCREENSAVER:  return 30;
         case UI_NVS_MENU_TIMEOUT: return 30;
         case UI_NVS_THEME:        return UI_THEME_POKEDEX;
@@ -4599,7 +4885,7 @@ static bool ui_nvs_value_valid(uint8_t field, int8_t value)
         case UI_NVS_LANGUAGE:
             return value >= 0 && value <= 1;
         case UI_NVS_THEME:
-            return value >= UI_THEME_CLASSIC && value <= UI_THEME_GBC;
+            return value >= UI_THEME_CLASSIC && value < UI_THEME_COUNT;
         default:
             return false;
     }
@@ -4661,6 +4947,66 @@ void nvs_init() {
         nvs_io_mutex = xSemaphoreCreateMutex();
         if (nvs_io_mutex == NULL) ESP_LOGE("NVS", "could not create UI write mutex");
     }
+}
+
+#define UI_MIGRATION_KEY "ui_mig"
+#define UI_MIGRATION_VERSION 1
+
+static int8_t ui_migrated_backlight_value(int8_t stored)
+{
+    // Migrate only the old factory maximum. Explicit off/low/medium choices
+    // and every choice made after this one-time migration are preserved.
+    return stored == 3 ? UI_BACKLIGHT_DEFAULT : stored;
+}
+
+static void ui_migrate_defaults_once(void)
+{
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open("storage", NVS_READWRITE, &handle);
+    if (err != ESP_OK) {
+        ESP_LOGW("NVS", "migration open failed: %s; defaults will be used", esp_err_to_name(err));
+        return;
+    }
+
+    int8_t version = 0;
+    err = nvs_get_i8(handle, UI_MIGRATION_KEY, &version);
+    if (err == ESP_OK && version >= UI_MIGRATION_VERSION) {
+        nvs_close(handle);
+        return; // Never reset a user choice after the one-time migration.
+    }
+    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) {
+        ESP_LOGW("NVS", "migration version read failed: %s", esp_err_to_name(err));
+        nvs_close(handle);
+        return;
+    }
+
+    int8_t stored = UI_BACKLIGHT_DEFAULT;
+    esp_err_t backlight_err = nvs_get_i8(handle, "backlight", &stored);
+    if (backlight_err != ESP_OK && backlight_err != ESP_ERR_NVS_NOT_FOUND) {
+        ESP_LOGW("NVS", "migration backlight read failed: %s", esp_err_to_name(backlight_err));
+        nvs_close(handle);
+        return;
+    }
+
+    bool changed = false;
+    esp_err_t write_err = ESP_OK;
+    if (backlight_err == ESP_OK) {
+        int8_t migrated = ui_migrated_backlight_value(stored);
+        if (migrated != stored) {
+            write_err = nvs_set_i8(handle, "backlight", migrated);
+            changed = (write_err == ESP_OK);
+        }
+    }
+    if (write_err == ESP_OK) write_err = nvs_set_i8(handle, UI_MIGRATION_KEY, UI_MIGRATION_VERSION);
+    if (write_err == ESP_OK) write_err = nvs_commit(handle);
+    if (write_err == ESP_OK) {
+        ESP_LOGI("NVS", "migration v%d committed; backlight %s",
+                 UI_MIGRATION_VERSION, changed ? "3->1" : "preserved");
+    } else {
+        ESP_LOGW("NVS", "migration v%d failed: %s; outcome unknown",
+                 UI_MIGRATION_VERSION, esp_err_to_name(write_err));
+    }
+    nvs_close(handle);
 }
 
 void nvs_read() {
@@ -5010,7 +5356,7 @@ void draw_settings_overlay(void) {
     _fg = ui_fg();
     _bg = ui_bg();
     TFT_setFont(DETAIL_FONT, NULL);
-    TFT_drawFastHLine(4, 34, _width - 8, ui_accent2());
+    TFT_drawFastHLine(4, 34, _width - 8, ui_separator(34));
     TFT_drawRect(6, 40, _width - 12, 168, ui_fg());
 
     char buf[96];
@@ -5022,7 +5368,7 @@ void draw_settings_overlay(void) {
     ui_text_limited(buf, 14, y, _width - 28); y += 19;
     uint32_t mv = calculate_battery();
     snprintf(buf, sizeof(buf), "%-7s%u%% %lumV%s%s", ui_tr("Batt", "Bat"), battery_char_value[0], (unsigned long)mv,
-             charging ? ui_tr(" CHG", " CHARGE") : "", (!charging && mv > 2500 && mv < BATTERY_WARN_MV) ? ui_tr(" LOW", " BAS") : "");
+             charge_stat_active ? ui_tr(" CHG", " CHARGE") : "", (!charge_stat_active && mv > 2500 && mv < BATTERY_WARN_MV) ? ui_tr(" LOW", " BAS") : "");
     ui_text_limited(buf, 14, y, _width - 28); y += 19;
     snprintf(buf, sizeof(buf), "Conn   %u max", cs.max_connections);
     ui_text_limited(buf, 14, y, _width - 28); y += 19;
@@ -5063,8 +5409,8 @@ void draw_screen() {
     _fg = ui_fg();
     _bg = ui_bg();
     TFT_setFont(DETAIL_FONT, NULL);
-    TFT_drawFastHLine(0, 26, _width, ui_accent2());
-    TFT_drawFastHLine(0, _height - 30, _width, ui_accent2());
+    TFT_drawFastHLine(0, 26, _width, ui_separator(26));
+    TFT_drawFastHLine(0, _height - 30, _width, ui_separator(_height - 30));
 
     // Three equal columns, derived from the actual display width.
     const char *labels[3] = { ui_tr("CAUGHT", "PRIS"), ui_tr("FLED", "FUITES"), "STOPS" };
@@ -5075,9 +5421,9 @@ void draw_screen() {
     }
 }
 
-// Home's bottom bar has three independent regions: Ready countdown (left),
-// connection state (center), and battery (right). A state change never has to
-// repaint the fixed PokeCube header or the other two bottom regions.
+// Home's bottom bar has three independent regions: active/max connections plus
+// the Ready countdown or USB (left), connection state (center), and battery
+// (right). A state change never repaints the fixed header or the other regions.
 #define HOME_COUNTDOWN_W  80
 #define HOME_BATTERY_W    76
 #define HOME_CENTER_Y     74
@@ -5090,20 +5436,47 @@ static int home_connection_width(void)
 }
 
 static void draw_countdown(void) {
-    if (display_state != 1 || !OPTION_USE_SLEEP) return;
-    char buf[16];
-    if (charging) snprintf(buf, sizeof(buf), "USB");
-    else snprintf(buf, sizeof(buf), "%us", current_time);
+    pgp_ui_state_snapshot_t snapshot;
+    portENTER_CRITICAL(&pgp_ui_snapshot_mux);
+    snapshot = pgp_ui_snapshot;
+    portEXIT_CRITICAL(&pgp_ui_snapshot_mux);
+    control_settings_t settings;
+    control_get_settings_snapshot(&settings);
+
+    char buf[24];
+    if (display_state == 1 && OPTION_USE_SLEEP) {
+        if (charging) {
+            snprintf(buf, sizeof(buf), "%u/%u USB",
+                     (unsigned)snapshot.active_connections,
+                     (unsigned)settings.max_connections);
+        } else {
+            snprintf(buf, sizeof(buf), "%u/%u %us",
+                     (unsigned)snapshot.active_connections,
+                     (unsigned)settings.max_connections,
+                     (unsigned)current_time);
+        }
+    } else {
+        snprintf(buf, sizeof(buf), "%u/%u",
+                 (unsigned)snapshot.active_connections,
+                 (unsigned)settings.max_connections);
+    }
     TFT_setFont(DETAIL_FONT, NULL);
-    _fg = ui_bar_fg(); // the countdown sits on the footer bar
+    if (TFT_getStringWidth(buf) > HOME_COUNTDOWN_W - 12) {
+        // Preserve the requested connection count; only the optional suffix
+        // is dropped if a theme/font cannot fit it beside the center status.
+        snprintf(buf, sizeof(buf), "%u/%u",
+                 (unsigned)snapshot.active_connections,
+                 (unsigned)settings.max_connections);
+    }
+    _fg = ui_bar_fg(); // active/max and the Ready countdown share the footer
     _bg = ui_zone_bg(_height - 18);
-    TFT_print(buf, 8, _height - 18);
+    ui_text_limited(buf, 8, _height - 18, HOME_COUNTDOWN_W - 12);
 }
 
 static void draw_countdown_region(void)
 {
     ui_fill_bg(0, _height - 30, HOME_COUNTDOWN_W, 30);
-    TFT_drawFastHLine(0, _height - 30, HOME_COUNTDOWN_W, ui_accent2());
+    TFT_drawFastHLine(0, _height - 30, HOME_COUNTDOWN_W, ui_separator(_height - 30));
     draw_countdown();
 }
 
@@ -5131,16 +5504,17 @@ static void draw_connection_status_region(void)
     int width = home_connection_width();
     if (width <= 0) return;
     ui_fill_bg(HOME_CONNECTION_X, _height - 30, width, 30);
-    TFT_drawFastHLine(HOME_CONNECTION_X, _height - 30, width, ui_accent2());
+    TFT_drawFastHLine(HOME_CONNECTION_X, _height - 30, width, ui_separator(_height - 30));
     draw_connection_status();
 }
 
 // Fixed Home identity in every theme and every connection state. Only the
-// Pokédex theme adds the drawn Poké Ball; the ASCII title itself is unconditional.
+// Pokédex theme adds the Master Ball/indicator details; the ASCII title itself
+// is unconditional and keeps the same position in every connection state.
 static void draw_header_logo(void)
 {
     color_t on_bar = ui_bar_fg();
-    if (ui_deck()) draw_icon_pokeball(17, 13, 9, on_bar, ui_accent());
+    if (ui_deck()) draw_pokedex_header_decor();
     _fg = on_bar;
     _bg = ui_zone_bg(6);
     TFT_setFont(DETAIL_FONT, NULL);
@@ -5295,11 +5669,93 @@ static void render_home_dynamic(uint8_t dirty, uint8_t battery_dirty) {
     _bg = ui_bg();
 }
 
+// app_main makes the first calculate_battery() call before UI/control tasks
+// start, so successful initialization is published before concurrent readers.
+// Later GET_BATTERY calls can arrive from btc_task: IDF serializes ADC reads,
+// status stores are single-byte, and the level hysteresis has its own lock.
+// An initialization failure keeps the explicit logged fallback until reboot.
+static bool battery_chg_stat_initialized = false;
+static bool battery_chg_stat_available = false;
+
+static void battery_charging_status_init(void)
+{
+    if (battery_chg_stat_initialized) return;
+    battery_chg_stat_initialized = true;
+#if BATTERY_CHG_STAT_GPIO >= 0
+    // ETA6098 STAT is open-drain: low while charging, high-impedance at EOC.
+    // The Waveshare schematic routes it directly to GPIO3, so use the internal
+    // pull-up exactly as the official Waveshare BSP does.
+    gpio_config_t io_conf = {
+        .pin_bit_mask = 1ULL << BATTERY_CHG_STAT_GPIO,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    esp_err_t err = gpio_config(&io_conf);
+    battery_chg_stat_available = (err == ESP_OK);
+    if (err != ESP_OK) {
+        ESP_LOGE("BATTERY", "CHG_STAT GPIO%d init failed: %s; using voltage fallback",
+                 BATTERY_CHG_STAT_GPIO, esp_err_to_name(err));
+    }
+#endif
+}
+
+static uint8_t battery_percent_from_mv(uint32_t mv)
+{
+    // Same stepped curve as the official Waveshare BSP, plus an explicit empty
+    // guard at/below 3.00 V. This avoids reporting an optimistic 50% at 3.50 V.
+    if (mv <= BATTERY_EMPTY_MV) return 0;
+    if (mv < BATTERY_LEVEL_20_MV) return 1;
+    if (mv < BATTERY_LEVEL_40_MV) return 20;
+    if (mv < BATTERY_LEVEL_60_MV) return 40;
+    if (mv < BATTERY_LEVEL_80_MV) return 60;
+    if (mv < BATTERY_FULL_MV) return 80;
+    return 100;
+}
+
+// The vendor BSP reevaluates its level only after a 100 mV change from the
+// last accepted sample. Keep the same hysteresis so a pack resting on a step
+// boundary cannot flap the screen, gauge, and BLE value every five seconds.
+// The short critical section also serializes UI and GET_BATTERY callers.
+static portMUX_TYPE battery_level_mux = portMUX_INITIALIZER_UNLOCKED;
+static uint32_t battery_level_reference_mv = 0;
+static uint8_t battery_level_value = 0;
+static bool battery_level_valid = false;
+
+static uint8_t battery_percent_update(uint32_t mv)
+{
+    portENTER_CRITICAL(&battery_level_mux);
+    uint32_t delta = mv > battery_level_reference_mv
+                         ? mv - battery_level_reference_mv
+                         : battery_level_reference_mv - mv;
+    if (!battery_level_valid || delta >= BATTERY_LEVEL_UPDATE_MV) {
+        battery_level_reference_mv = mv;
+        battery_level_value = battery_percent_from_mv(mv);
+        battery_level_valid = true;
+    }
+    uint8_t result = battery_level_value;
+    portEXIT_CRITICAL(&battery_level_mux);
+    return result;
+}
+
+static uint8_t battery_charging_from_stat(int stat_level, bool stat_available, uint32_t mv)
+{
+    if (stat_available) return stat_level == 0 ? 1 : 0;
+    return mv >= BATTERY_LEGACY_CHG_MV ? 1 : 0;
+}
+
+static uint8_t battery_power_present_from_stat(uint8_t stat_active, uint32_t mv)
+{
+    return stat_active || (mv >= BATTERY_LEGACY_CHG_MV);
+}
+
 static adc_oneshot_unit_handle_t adc1_handle = NULL;
 
 uint32_t calculate_battery() {
     // Battery voltage in millivolts, measured on BATTERY_ADC_CHANNEL through
     // the board's resistor divider (BATTERY_DIVIDER_COEF, x3 on the Waveshare).
+    battery_charging_status_init();
     uint32_t adc_reading = 0;
     uint8_t NO_OF_SAMPLES = 64;
     int raw = 0;
@@ -5348,29 +5804,42 @@ uint32_t calculate_battery() {
 
     // real battery voltage through the divider
     uint32_t vbat_mv = (uint32_t)pin_mv * BATTERY_DIVIDER_COEF;
+    int chg_stat_level = battery_chg_stat_available
+                             ? gpio_get_level(BATTERY_CHG_STAT_GPIO) : -1;
+    charge_stat_active = battery_charging_from_stat(chg_stat_level, battery_chg_stat_available, vbat_mv);
+    charging = battery_power_present_from_stat(charge_stat_active, vbat_mv);
+    battery_char_value[0] = battery_percent_update(vbat_mv);
 
-    // charging: the onboard charger pulls the battery rail above 4.25V while USB is in
-    charging = (vbat_mv >= 4150);
-
-    // LiPo percentage: 3.0V..4.2V -> 0..100%
-    if (vbat_mv <= 3000) battery_char_value[0] = 0;
-    else if (vbat_mv >= 4200) battery_char_value[0] = 100;
-    else battery_char_value[0] = (uint8_t)(((vbat_mv - 3000) * 100) / 1200);
-
+    // Log the first sample, real charge-state transitions, and the first time
+    // full scale is reached. Do not spam one line per ADC/percent fluctuation.
     static bool bat_logged = false;
-    if (!bat_logged) {
+    static int bat_last_charging = -1;
+    static int bat_last_power = -1;
+    static bool bat_full_logged = false;
+    // Re-arm full-scale logging only after a substantial drop below the 80%
+    // step, not on every 100% <-> 80% boundary crossing.
+    if (battery_char_value[0] < 80) bat_full_logged = false;
+    bool full_transition = battery_char_value[0] == 100 && !bat_full_logged;
+    if (!bat_logged || charge_stat_active != bat_last_charging ||
+        charging != bat_last_power || full_transition) {
+        ESP_LOGI("BATTERY", "raw=%lu pin=%dmV vbat=%lumV percent=%u chg=%u power=%u chg_stat=%d source=%s",
+                 (unsigned long)adc_reading, pin_mv, (unsigned long)vbat_mv,
+                 (unsigned)battery_char_value[0], (unsigned)charge_stat_active,
+                 (unsigned)charging, chg_stat_level,
+                 battery_chg_stat_available ? "CHG_STAT" : "voltage-fallback");
         bat_logged = true;
-        ESP_LOGI("BATTERY", "raw=%lu pin=%dmV vbat=%lumV chg=%d", (unsigned long)adc_reading, pin_mv, (unsigned long)vbat_mv, charging);
+        bat_last_charging = charge_stat_active;
+        bat_last_power = charging;
+        if (battery_char_value[0] == 100) bat_full_logged = true;
     }
 
     return vbat_mv;
 }
 
-static int battery_gauge_part(uint32_t mv)
+static int battery_gauge_part(uint8_t percent)
 {
-    uint32_t clamped = (mv > 3000) ? mv : 3000;
-    clamped = (clamped < 4200) ? clamped : 4200;
-    return (int)((clamped - 3000) * (UI_BATTERY_GAUGE_W - 4) / (4200 - 3000));
+    // Keep the bar consistent with the same hysteresis-filtered BLE percentage.
+    return (int)((percent * (UI_BATTERY_GAUGE_W - 4)) / 100u);
 }
 
 static uint16_t battery_view_signature(uint32_t mv)
@@ -5378,9 +5847,9 @@ static uint16_t battery_view_signature(uint32_t mv)
     // Percent uses 7 bits, CHG/LOW one bit each, and the 0..20 gauge fill 5.
     // Raw ADC millivolt noise alone therefore cannot dirty the battery region.
     uint16_t signature = (uint16_t)(battery_char_value[0] & 0x7F);
-    if (charging) signature |= (1u << 7);
-    if (!charging && mv > 2500 && mv < BATTERY_WARN_MV) signature |= (1u << 8);
-    signature |= (uint16_t)(battery_gauge_part(mv) & 0x1F) << 9;
+    if (charge_stat_active) signature |= (1u << 7);
+    if (!charge_stat_active && mv > 2500 && mv < BATTERY_WARN_MV) signature |= (1u << 8);
+    signature |= (uint16_t)(battery_gauge_part(battery_char_value[0]) & 0x1F) << 9;
     return signature;
 }
 
@@ -5389,7 +5858,7 @@ static void draw_battery_reading(uint32_t mv) {
     // the on-bar foreground, and the clear is bar-aware (no white flash).
     color_t col = ui_bar_fg();
     ui_fill_bg(_width - HOME_BATTERY_W, _height - 30, HOME_BATTERY_W, 30);
-    TFT_drawFastHLine(_width - HOME_BATTERY_W, _height - 30, HOME_BATTERY_W, ui_accent2());
+    TFT_drawFastHLine(_width - HOME_BATTERY_W, _height - 30, HOME_BATTERY_W, ui_separator(_height - 30));
     int x = _width - 30;
     int y = _height - 13;
     int width = UI_BATTERY_GAUGE_W;
@@ -5398,7 +5867,7 @@ static void draw_battery_reading(uint32_t mv) {
 
     TFT_setFont(DETAIL_FONT, NULL);
     _bg = ui_zone_bg(_height - 28);
-    if (charging) {
+    if (charge_stat_active) {
         _fg = col;
         TFT_print("CHG", label_x, _height - 28);
     } else if (mv > 2500 && mv < BATTERY_WARN_MV) {
@@ -5412,7 +5881,7 @@ static void draw_battery_reading(uint32_t mv) {
     _fg = col;
     TFT_print(percent, label_x, _height - 16);
 
-    int part = battery_gauge_part(mv);
+    int part = battery_gauge_part(battery_char_value[0]);
     int top = y - height / 2;
 
     TFT_drawRect(x, top, width, height, col);
@@ -5420,7 +5889,7 @@ static void draw_battery_reading(uint32_t mv) {
     TFT_fillRect(x + 2, top + 2, part, height - 4, col);
     TFT_fillRect(x + 2 + part, top + 2, (width - 4) - part, height - 4, ui_zone_bg(y));
 
-    if (charging) {
+    if (charge_stat_active) {
         color_t bolt = (part > (width - 4) / 2) ? ui_zone_bg(y) : col;
         int cx = x + 2 + (width - 4) / 2;
         int mid = y;
@@ -5443,7 +5912,7 @@ void draw_battery() {
 void draw_battery_critical(void) {
     draw_theme_chrome(0, -1); // plain themed background, no bars
     _bg = ui_bg();
-    _fg = ui_chrome() ? ui_accent2() : colors[2];
+    _fg = ui_chrome() ? ui_fg() : colors[2];
     TFT_setFont(MAIN_FONT, NULL);
     ui_text_center(ui_tr("BATT LOW", "BATT BASSE"), 88, _width - 16);
     TFT_setFont(DETAIL_FONT, NULL);
@@ -5474,6 +5943,7 @@ void app_main() {
 
     // NVS
     nvs_init();
+    ui_migrate_defaults_once(); // one-time 3->1 factory-default migration
     nvs_read();
 	
 	// Set device

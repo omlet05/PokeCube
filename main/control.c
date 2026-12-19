@@ -542,6 +542,21 @@ static int active_slot_count(void) {
     return n;
 }
 
+/* BTC only. Count tracked Control links not currently represented by a game
+ * profile, excluding shared conn_ids so a phone using both GATT profiles is
+ * counted once. This can be transiently nonzero during disconnect teardown;
+ * publishers must run control_disconnect_finalize() first. */
+int control_active_link_count(void) {
+    int n = 0;
+    for (int i = 0; i < PGP_MAX_SLOTS; i++) {
+        if (control_links[i].used &&
+            profiles_get_slot(control_links[i].conn_id) == NULL) {
+            n++;
+        }
+    }
+    return n;
+}
+
 /* Only the game link completes the handshake; PGP_CERT_DONE == 6 (not ">= 3"). */
 static bool game_link_active(void) {
     for (int i = 0; i < PGP_MAX_SLOTS; i++) {

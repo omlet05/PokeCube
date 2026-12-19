@@ -278,7 +278,7 @@ typedef struct {
  * ------------------------------------------------------------------------- */
 #define PGP_DEFAULT_AUTOSPIN 1                 /* new account/profile: autospin on */
 #define PGP_DEFAULT_CATCH_MODE PGP_CATCH_ALL   /* new account/profile: catch ALL */
-#define PGP_DEFAULT_MAX_CONNECTIONS 1
+#define PGP_DEFAULT_MAX_CONNECTIONS 4
 #define PGP_MAX_CONNECTIONS_MIN 1
 #define PGP_MAX_CONNECTIONS_MAX PGP_MAX_SLOTS  /* valid range 1..4 */
 #define PGP_DEFAULT_LOG_LEVEL 2
