@@ -131,6 +131,23 @@ void stats_increment_for_conn(uint16_t conn_id, lifetime_stat_t kind);
  * profiles_forget_all(); not part of the frozen API. */
 void stats_clear_all(void);
 
+/* Wide totals for the on-device Home/Lock screens. Each field is the sum of
+ * the current per-connection u16 session counters, so four slots cannot
+ * overflow the accumulator. This does not alter the frozen wire structs. */
+typedef struct {
+    uint32_t caught;
+    uint32_t fled;
+    uint32_t spin;
+    uint32_t bag_full;
+    uint32_t box_full;
+    uint32_t balls_empty;
+} pokecube_session_totals_t;
+
+/* Sums every current stats entry, exactly the same per-connection session
+ * source used by Companion. Entries are removed on disconnect and all are
+ * cleared on reboot, so the result is zero when no phone remains. BTC only. */
+void stats_sum_active_sessions(pokecube_session_totals_t *out);
+
 /* ---------------------------------------------------------------------------
  * lifetime_stats.c internal helpers.
  * ------------------------------------------------------------------------- */

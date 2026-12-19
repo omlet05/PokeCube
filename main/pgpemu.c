@@ -277,7 +277,7 @@ typedef struct {
     bool valid;
     uint8_t bda[PGP_BD_ADDR_LEN];
     uint32_t generation;
-    pgp_session_stats_t stats;
+    pokecube_session_totals_t stats;
     bool settings_valid;
     bool autospin;
     uint8_t catch_mode;
@@ -1036,12 +1036,6 @@ static void pgp_ui_publish(uint16_t conn_id)
         next.conn_id = slot->conn_id;
         next.slot = idx;
         next.valid = true;
-        next.stats.caught = slot->caught;
-        next.stats.fled = slot->fled;
-        next.stats.spin = slot->spin;
-        next.stats.bag_full = slot->bag_full;
-        next.stats.box_full = slot->box_full;
-        next.stats.balls_empty = slot->balls_empty;
         next.settings_valid = slot->has_settings;
         next.autospin = slot->autospin;
         next.catch_mode = slot->catch_mode;
@@ -1056,6 +1050,10 @@ static void pgp_ui_publish(uint16_t conn_id)
         }
         portEXIT_CRITICAL(&pgp_handshake_mux);
     }
+
+    /* Home and Lock show the sum of every current phone session, using the
+     * same stats entries as Companion rather than the last event's slot. */
+    stats_sum_active_sessions(&next.stats);
 
     bool stats_changed;
     bool settings_changed;
@@ -3521,8 +3519,9 @@ static void draw_menu_confirm(void) {
 }
 
 // Shared session-stat values for Home and the Lock screen. BTC publishes the
-// selected slot's frozen caught/fled/spin counters; there is intentionally no
-// legacy "seen" counter or seen-minus-caught derivation.
+// sum of every active phone's caught/fled/spin session counters; the total
+// returns to zero when the last phone disconnects or the device reboots.
+// FLED is the reference's actual fled event, not a seen-minus-caught estimate.
 static void stat_values(int values[3])
 {
     pgp_ui_state_snapshot_t snapshot;

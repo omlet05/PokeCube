@@ -131,6 +131,21 @@ bool stats_get_for_conn(uint16_t conn_id, pgp_session_stats_t *out) {
     return true;
 }
 
+void stats_sum_active_sessions(pokecube_session_totals_t *out) {
+    if (out == NULL) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    for (size_t i = 0; i < s_len; i++) {
+        out->caught += s_entries[i].stats.caught;
+        out->fled += s_entries[i].stats.fled;
+        out->spin += s_entries[i].stats.spin;
+        out->bag_full += s_entries[i].stats.bag_full;
+        out->box_full += s_entries[i].stats.box_full;
+        out->balls_empty += s_entries[i].stats.balls_empty;
+    }
+}
+
 void stats_clear_for_conn(uint16_t conn_id) {
     for (size_t i = 0; i < s_len; i++) {
         if (s_entries[i].conn_id == conn_id) {
