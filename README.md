@@ -482,6 +482,12 @@ Device-specific pin configuration lives in [components/tft/tftspi.h](components/
 
 This project was developed **with AI assistance (Mistral Vibe)**. The companion app ([Suota Go+ Modern](https://github.com/omlet05/Suota-Go-Plus-Modern)) was tested end-to-end on **two phones** — a **Google Pixel 10 Pro XL (Android 17 beta)** and a **Redmi Note 7 (Android 12)** — and with a **real Pokémon GO Plus**: SUOTA patch, Device Key + Blob extraction (keys now in `main/secrets.c`, git-ignored) and firmware restore were all verified on real hardware.
 
+## Support
+
+If you'd like to support this project:
+
+[![ko-fi](https://www.ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/omlet05)
+
 ## License
 
 MIT License
