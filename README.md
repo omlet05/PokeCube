@@ -389,7 +389,7 @@ These steps use the companion app and the **original** GO Plus firmware only; th
 `main/secrets.c` can hold up to **six** key slots (P0–P5), selected with `set_device(slot)`. Each slot is **automatically matched to its device model** at boot (`pgp_slots_scan()`):
 
 - **Classic Pokémon GO Plus (`PGP`)**: configured when `MAC`, `DEVICE_KEY`, and `BLOB` contain non-zero bytes.
-- **Pokémon GO Plus + (`PGP+`, prewritten)**: configured when `MAC`, `PGP_PP_CERT` (`PGP_PP_CERT_LEN > 0`), and `PGP_PP_PRIV_KEY` contain non-zero bytes (see the commented template in `main/secrets.c.example`).
+- **Pokémon GO Plus + (`PGP+`, prewritten)**: configured when `MAC`, `PGP_PP_CERT` (`PGP_PP_CERT_LEN > 0`), and `PGP_PP_PRIV_KEY` contain non-zero bytes (see [docs/PGP-PLUS-PLUS.md](docs/PGP-PLUS-PLUS.md) and the commented template in `main/secrets.c.example`).
 - **Empty slot**: an all-zero slot is skipped during profile selection and never advertised.
 
 Values are only compared against zero — **no key material or MAC is ever logged**:
@@ -452,6 +452,7 @@ See [docs/TEST-ESP32S3-LCD-1.54.md](docs/TEST-ESP32S3-LCD-1.54.md) for the hardw
 
 - Go Plus emulator: https://github.com/yohanes/pgpemu
 - Architecture overview: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- Pokémon GO Plus + guide: [docs/PGP-PLUS-PLUS.md](docs/PGP-PLUS-PLUS.md)
 - ESP32 TFT display library: https://github.com/loboris/ESP32_TFT_library
 - This fork (original Sulpog): https://github.com/tristannottelman/Sulpog
 - Companion app / control service spec: https://github.com/shortcuts/pgpemu
