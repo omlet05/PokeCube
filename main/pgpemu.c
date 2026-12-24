@@ -433,6 +433,8 @@ static uint32_t pgp_ui_stats_last_sum = UINT32_MAX;
 #define PGP_SLOT_COUNT 6
 static volatile uint8_t pgp_slots_mask = 0;   // bit i = slot i configured (boot-time scan)
 static volatile bool    pgp_keys_valid = false; // active slot configured (gates advertising)
+static pgp_device_model_t pgp_slot_models[PGP_SLOT_COUNT];
+static pgp_device_model_t pgp_active_model = PGP_MODEL_UNKNOWN;
 
 static bool pgp_buf_nonzero(const uint8_t *p, int n)
 {
@@ -440,14 +442,39 @@ static bool pgp_buf_nonzero(const uint8_t *p, int n)
     return false;
 }
 
-// Probe one slot. set_device() only copies bytes into the globals; the active
-// slot's material is restored by the caller (pgp_slots_scan / set_device).
-static bool pgp_slot_probe(uint8_t slot)
+pgp_device_model_t secrets_detect_active_model(void)
 {
+    if (!pgp_buf_nonzero(MAC, sizeof(MAC))) {
+        return PGP_MODEL_UNKNOWN;
+    }
+    if (DEVICE_MODEL == PGP_MODEL_PLUS_PLUS ||
+        pgp_pp_credentials_configured(MAC)) {
+        return pgp_pp_credentials_configured(MAC) ? PGP_MODEL_PLUS_PLUS : PGP_MODEL_UNKNOWN;
+    }
+    if (pgp_buf_nonzero(DEVICE_KEY, sizeof(DEVICE_KEY)) &&
+        pgp_buf_nonzero(BLOB, sizeof(BLOB))) {
+        return PGP_MODEL_CLASSIC;
+    }
+    return PGP_MODEL_UNKNOWN;
+}
+
+static void pgp_load_slot(uint8_t slot)
+{
+    memset(MAC, 0, sizeof(MAC));
+    memset(DEVICE_KEY, 0, sizeof(DEVICE_KEY));
+    memset(BLOB, 0, sizeof(BLOB));
+    pgp_pp_clear_credentials();
     set_device(slot);
-    return pgp_buf_nonzero(MAC, sizeof(MAC)) &&
-           pgp_buf_nonzero(DEVICE_KEY, sizeof(DEVICE_KEY)) &&
-           pgp_buf_nonzero(BLOB, sizeof(BLOB));
+    pgp_active_model = secrets_detect_active_model();
+    DEVICE_MODEL = pgp_active_model;
+}
+
+// Probe one slot. set_device() only copies bytes into the globals; the active
+// slot's material is restored by the caller (pgp_slots_scan / pgp_load_slot).
+static pgp_device_model_t pgp_slot_probe_model(uint8_t slot)
+{
+    pgp_load_slot(slot);
+    return pgp_active_model;
 }
 
 // One-time boot scan of every slot; leaves the active slot's material loaded.
@@ -455,10 +482,17 @@ static void pgp_slots_scan(void)
 {
     uint8_t mask = 0;
     for (uint8_t s = 0; s < PGP_SLOT_COUNT; s++) {
-        if (pgp_slot_probe(s)) mask |= (uint8_t)(1u << s);
+        pgp_device_model_t model = pgp_slot_probe_model(s);
+        pgp_slot_models[s] = model;
+        if (model != PGP_MODEL_UNKNOWN) mask |= (uint8_t)(1u << s);
     }
-    set_device((uint8_t)device); // restore the active slot
+    pgp_load_slot((uint8_t)device); // restore the active slot
     pgp_slots_mask = mask;
+}
+
+static pgp_device_model_t pgp_slot_model(uint8_t slot)
+{
+    return slot < PGP_SLOT_COUNT ? pgp_slot_models[slot] : PGP_MODEL_UNKNOWN;
 }
 
 static bool pgp_slot_configured(uint8_t slot)
@@ -721,7 +755,9 @@ typedef struct {
     prepare_type_env_t prepare;
     uint16_t mtu;
     bool notify;
+    pgp_device_model_t model;
     pgp_crypto_state_t crypto;
+    pgp_pp_conn_state_t pp;
 } pgp_handshake_slot_t;
 
 static pgp_handshake_slot_t pgp_handshake_slots[PGP_MAX_SLOTS];
@@ -1112,6 +1148,9 @@ static const char *char_name_from_handle(uint16_t handle) {
     if (idx >= 0)
         return cert_char_names[idx];
 
+    if (pgp_pp_owns_handle(handle))
+        return pgp_pp_char_name_from_handle(handle);
+
     return UNKNOWN_HANDLE_NAME;
 }
 
@@ -1367,6 +1406,8 @@ static void pgp_handshake_start(uint16_t conn_id, esp_gatt_if_t gatts_if,
     state->gatts_if = gatts_if;
     memcpy(state->bda, bda, PGP_BD_ADDR_LEN);
     state->generation = generation;
+    state->model = pgp_active_model;
+    pgp_pp_conn_reset(&state->pp);
     state->in_use = true;
     portEXIT_CRITICAL(&pgp_handshake_mux);
 
@@ -2272,6 +2313,26 @@ void pgp_exec_write_event_env(esp_gatt_if_t gatts_if, prepare_type_env_t *prepar
             (void)handle_led_notify_from_app(gatts_if, conn_id,
                                               prepare_write_env->prepare_buf,
                                               prepare_write_env->prepare_len);
+        } else if (pgp_pp_owns_handle(prepare_write_env->handle)) {
+            pgp_slot_state_t *slot = profiles_get_slot(conn_id);
+            pgp_handshake_slot_t *state = pgp_handshake_get(conn_id);
+            if (slot != NULL && state != NULL && state->model == PGP_MODEL_PLUS_PLUS) {
+                if (prepare_write_env->handle == plus_plus_handle_table[IDX_CHAR_PP_LED_VAL]) {
+                    (void)handle_led_notify_from_app(gatts_if, conn_id,
+                                                      prepare_write_env->prepare_buf,
+                                                      prepare_write_env->prepare_len);
+                } else {
+                    bool pp_done = false;
+                    esp_gatt_status_t st = pgp_pp_handle_write(
+                        gatts_if, conn_id, prepare_write_env->handle,
+                        prepare_write_env->prepare_buf,
+                        (uint16_t)prepare_write_env->prepare_len,
+                        &state->pp, &pp_done);
+                    if (st == ESP_GATT_OK && pp_done) {
+                        pgp_handshake_done(slot, state);
+                    }
+                }
+            }
         }
     } else {
         ESP_LOGI(GATTS_TABLE_TAG, "ESP_GATT_PREP_WRITE_CANCEL");
@@ -2289,17 +2350,29 @@ static void gatts_profile_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_
     switch (event) {
         case ESP_GATTS_REG_EVT:
         {
-            esp_err_t set_dev_name_ret = esp_ble_gap_set_device_name(PGP_DEVICE_NAME);
+            const char *dev_name = pgp_model_ble_name(pgp_active_model);
+            const uint8_t *adv_ptr = raw_adv_data;
+            size_t adv_len = sizeof(raw_adv_data);
+            const uint8_t *scan_ptr = raw_scan_rsp_data;
+            size_t scan_len = sizeof(raw_scan_rsp_data);
+            if (pgp_active_model == PGP_MODEL_PLUS_PLUS) {
+                adv_ptr = pgp_pp_get_raw_adv_data(&adv_len);
+                scan_ptr = pgp_pp_get_raw_scan_rsp_data(&scan_len);
+            }
+            ESP_LOGI(GATTS_TABLE_TAG, "BLE identity matched model=%s (%s)",
+                     pgp_model_short_name(pgp_active_model), dev_name);
+
+            esp_err_t set_dev_name_ret = esp_ble_gap_set_device_name(dev_name);
             if (set_dev_name_ret) {
                 ESP_LOGE(GATTS_TABLE_TAG, "set device name failed, error code = %x", set_dev_name_ret);
             }
-            esp_err_t raw_adv_ret = esp_ble_gap_config_adv_data_raw(raw_adv_data, sizeof (raw_adv_data));
+            esp_err_t raw_adv_ret = esp_ble_gap_config_adv_data_raw((uint8_t *)adv_ptr, adv_len);
             if (raw_adv_ret) {
                 ESP_LOGE(GATTS_TABLE_TAG, "config raw adv data failed, error code = %x ", raw_adv_ret);
             }
             adv_config_done |= ADV_CONFIG_FLAG;
 
-            esp_err_t raw_scan_ret = esp_ble_gap_config_scan_rsp_data_raw(raw_scan_rsp_data, sizeof (raw_scan_rsp_data));
+            esp_err_t raw_scan_ret = esp_ble_gap_config_scan_rsp_data_raw((uint8_t *)scan_ptr, scan_len);
             if (raw_scan_ret) {
                 ESP_LOGE(GATTS_TABLE_TAG, "config raw scan rsp data failed, error code = %x", raw_scan_ret);
             }
@@ -2318,6 +2391,11 @@ static void gatts_profile_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_
             if (create_attr_ret) {
                 ESP_LOGE(GATTS_TABLE_TAG, "create attr table for cert  failed, error code = %x", create_attr_ret);
             }
+
+            create_attr_ret = esp_ble_gatts_create_attr_tab(gatt_db_plus_plus, gatts_if, PLUS_PLUS_LAST_IDX, PLUS_PLUS_INST_ID);
+            if (create_attr_ret) {
+                ESP_LOGE(GATTS_TABLE_TAG, "create attr table for plus+ failed, error code = %x", create_attr_ret);
+            }
         }
             break;
 
@@ -2329,13 +2407,23 @@ static void gatts_profile_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_
                      char_name_from_handle(param->read.handle));
             if (certificate_handle_table[IDX_CHAR_SFIDA_TO_CENTRAL_VAL] == param->read.handle) {
                 pgp_handshake_slot_t *state = pgp_handshake_get(param->read.conn_id);
-                if (state == NULL) {
+                if (state == NULL || state->model != PGP_MODEL_CLASSIC) {
                     if (param->read.need_rsp) {
                         esp_ble_gatts_send_response(gatts_if, param->read.conn_id,
                                                     param->read.trans_id, ESP_GATT_AUTH_FAIL, NULL);
                     }
                 } else {
                     (void)pgp_send_cert_read(gatts_if, state, param);
+                }
+            } else if (plus_plus_handle_table[IDX_CHAR_PP_SFIDA_TO_CENTRAL_VAL] == param->read.handle) {
+                pgp_handshake_slot_t *state = pgp_handshake_get(param->read.conn_id);
+                if (state == NULL || state->model != PGP_MODEL_PLUS_PLUS) {
+                    if (param->read.need_rsp) {
+                        esp_ble_gatts_send_response(gatts_if, param->read.conn_id,
+                                                    param->read.trans_id, ESP_GATT_AUTH_FAIL, NULL);
+                    }
+                } else {
+                    (void)pgp_pp_send_cert_read(gatts_if, &state->pp, param);
                 }
             }
             break;
@@ -2350,13 +2438,40 @@ static void gatts_profile_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_
                      (unsigned)conn_id, char_name_from_handle(param->write.handle));
 
             if (!param->write.is_prep) {
+                bool pp_write = pgp_pp_owns_handle(param->write.handle);
                 bool game_write =
+                    pp_write ||
                     certificate_handle_table[IDX_CHAR_SFIDA_COMMANDS_CFG] == param->write.handle ||
                     certificate_handle_table[IDX_CHAR_CENTRAL_TO_SFIDA_VAL] == param->write.handle ||
                     led_button_handle_table[IDX_CHAR_LED_VAL] == param->write.handle;
                 if (game_write && (slot == NULL || state == NULL)) {
                     status = ESP_GATT_AUTH_FAIL;
-                } else if (certificate_handle_table[IDX_CHAR_SFIDA_COMMANDS_CFG] == param->write.handle) {
+                } else if (pp_write) {
+                    /* Match against the pairing model (GO Plus +). */
+                    if (state->model != PGP_MODEL_PLUS_PLUS) {
+                        ESP_LOGW(GATTS_TABLE_TAG, "[%u] PGP+ write rejected: active model is %s",
+                                 (unsigned)conn_id, pgp_model_short_name(state->model));
+                        status = ESP_GATT_AUTH_FAIL;
+                    } else if (param->write.handle == plus_plus_handle_table[IDX_CHAR_PP_LED_VAL]) {
+                        status = handle_led_notify_from_app(gatts_if, conn_id,
+                                                            param->write.value, param->write.len);
+                    } else {
+                        bool pp_done = false;
+                        status = pgp_pp_handle_write(gatts_if, conn_id, param->write.handle,
+                                                     param->write.value, param->write.len,
+                                                     &state->pp, &pp_done);
+                        if (status == ESP_GATT_OK && pp_done) {
+                            pgp_handshake_done(slot, state);
+                        }
+                    }
+                } else if (certificate_handle_table[IDX_CHAR_SFIDA_COMMANDS_CFG] == param->write.handle ||
+                           certificate_handle_table[IDX_CHAR_CENTRAL_TO_SFIDA_VAL] == param->write.handle ||
+                           led_button_handle_table[IDX_CHAR_LED_VAL] == param->write.handle) {
+                    if (state->model != PGP_MODEL_CLASSIC) {
+                        ESP_LOGW(GATTS_TABLE_TAG, "[%u] Classic PGP write rejected: active model is %s",
+                                 (unsigned)conn_id, pgp_model_short_name(state->model));
+                        status = ESP_GATT_AUTH_FAIL;
+                    } else if (certificate_handle_table[IDX_CHAR_SFIDA_COMMANDS_CFG] == param->write.handle) {
                     if (param->write.len < 2 || param->write.value == NULL) {
                         status = ESP_GATT_INVALID_ATTR_LEN;
                     } else {
@@ -2555,6 +2670,15 @@ static void gatts_profile_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_
                         ESP_LOGE(GATTS_TABLE_TAG, "failed starting service: %d", response_err);
                     }
                     ESP_LOGI(GATTS_TABLE_TAG, "create  cert attribute table successfully, the number handle = %d\n", param->add_attr_tab.num_handle);
+                    found = 1;
+                }
+                if (memcmp(param->add_attr_tab.svc_uuid.uuid.uuid128, GATTS_SERVICE_UUID_PLUS_PLUS, ESP_UUID_LEN_128) == 0) {
+                    memcpy(plus_plus_handle_table, param->add_attr_tab.handles, sizeof (plus_plus_handle_table));
+                    esp_err_t response_err = esp_ble_gatts_start_service(plus_plus_handle_table[IDX_PP_SVC]);
+                    if (response_err != ESP_OK) {
+                        ESP_LOGE(GATTS_TABLE_TAG, "failed starting plus+ service: %d", response_err);
+                    }
+                    ESP_LOGI(GATTS_TABLE_TAG, "create plus+ attribute table successfully, the number handle = %d\n", param->add_attr_tab.num_handle);
                     found = 1;
                 }
             }
@@ -4150,9 +4274,14 @@ static void pgp_button_send_btc(void *context) {
      * disconnect/reuse cannot redirect this request between those steps. */
     size_t count = pgp_button_targets(request, gatts_ifs, conn_ids, PGP_MAX_SLOTS);
     for (size_t i = 0; i < count; i++) {
-        esp_ble_gatts_send_indicate(gatts_ifs[i], conn_ids[i],
-                led_button_handle_table[IDX_CHAR_BUTTON_VAL],
-                sizeof(request->value), request->value, false);
+        pgp_handshake_slot_t *state = pgp_handshake_get(conn_ids[i]);
+        if (state != NULL && state->model == PGP_MODEL_PLUS_PLUS) {
+            pgp_pp_send_button_press(gatts_ifs[i], conn_ids[i], state->pp.active_ball);
+        } else {
+            esp_ble_gatts_send_indicate(gatts_ifs[i], conn_ids[i],
+                    led_button_handle_table[IDX_CHAR_BUTTON_VAL],
+                    sizeof(request->value), request->value, false);
+        }
     }
     free(request);
 }
@@ -5948,7 +6077,7 @@ void app_main() {
 	
 	// Set device
 	if (device < 0 || device >= PGP_SLOT_COUNT) device = 0; // sanitize persisted slot
-	set_device(device);
+	pgp_load_slot((uint8_t)device);
 
 	// Empty-slot safety: scan every PGP slot once, then never boot into a slot
 	// without key material. Fall back to the first configured slot when the
@@ -5963,15 +6092,16 @@ void app_main() {
 		if (first >= 0) {
 			ESP_LOGW(GATTS_TABLE_TAG, "profile P%d has no keys; falling back to P%d", device, first);
 			device = (int8_t)first;
-			set_device((uint8_t)device);
+			pgp_load_slot((uint8_t)device);
 			nvs_write(); // persist the fallback so every boot is stable
 		} else {
 			ESP_LOGW(GATTS_TABLE_TAG, "no configured PGP profile slot; advertising stays off");
 		}
 	}
 	pgp_keys_valid = pgp_slot_configured((uint8_t)device);
-	// No key material or MAC bytes are logged - only the slot state.
-	ESP_LOGI(GATTS_TABLE_TAG, "profile P%d keys %s", device,
+	// No key material or MAC bytes are logged - only the slot state and model.
+	ESP_LOGI(GATTS_TABLE_TAG, "profile P%d (%s) keys %s", device,
+		 pgp_model_short_name(pgp_slot_model((uint8_t)device)),
 		 pgp_keys_valid ? "loaded" : "MISSING (advertising off)");
 
     // Draw
@@ -6029,7 +6159,7 @@ void app_main() {
 				if (cand < 0) cand += PGP_SLOT_COUNT;
 				if (pgp_slot_configured((uint8_t)cand)) { device = cand; break; } // skip empty slots
 			}
-			set_device((uint8_t)device); // load the selected slot (orig when none configured)
+			pgp_load_slot((uint8_t)device); // load the selected slot (orig when none configured)
 			pgp_keys_valid = pgp_slot_configured((uint8_t)device);
 			nvs_write();
 			ESP_LOGI("GPIO", "PWR held >= 2.5s at boot: profile %d -> %d", orig, device);

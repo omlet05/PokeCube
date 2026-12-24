@@ -4,7 +4,7 @@
 
 Pokémon GO Plus emulator for the **Waveshare ESP32-S3-Touch-LCD-1.54** (fork).
 
-PokéCube is a DIY clone of the classic **Pokémon GO Plus** accessory (not the "GO Plus +"). It uses an ESP32-S3 board's Bluetooth LE to talk to the Pokémon GO app on your phone, and its 1.54" 240x240 touch screen as a full on-device user interface: live statistics, a session clock, battery gauge, and a complete settings menu you can drive entirely with your finger.
+PokéCube is a DIY clone of the classic **Pokémon GO Plus** accessory, with **prewritten support for the Pokémon GO Plus + (`PGP+`)** matched automatically per profile slot. It uses an ESP32-S3 board's Bluetooth LE to talk to the Pokémon GO app on your phone, and its 1.54" 240x240 touch screen as a full on-device user interface: live statistics, a session clock, battery gauge, and a complete settings menu you can drive entirely with your finger.
 
 This README is a practical mini user guide for the current firmware (branch `port/esp32s3-waveshare-1p54`).
 
@@ -386,7 +386,13 @@ These steps use the companion app and the **original** GO Plus firmware only; th
 
 ### Empty PGP profile slots (P0–P5)
 
-`main/secrets.c` can hold up to **six** key slots (P0–P5), selected with `set_device(slot)`. A slot is **configured** only when its MAC, device key and blob all contain non-zero bytes; an all-zero slot is **empty**. The firmware detects this at boot by probing each slot (values are only compared against zero — **no key material or MAC is ever logged**) and applies it everywhere a profile is chosen:
+`main/secrets.c` can hold up to **six** key slots (P0–P5), selected with `set_device(slot)`. Each slot is **automatically matched to its device model** at boot (`pgp_slots_scan()`):
+
+- **Classic Pokémon GO Plus (`PGP`)**: configured when `MAC`, `DEVICE_KEY`, and `BLOB` contain non-zero bytes.
+- **Pokémon GO Plus + (`PGP+`, prewritten)**: configured when `MAC`, `PGP_PP_CERT` (`PGP_PP_CERT_LEN > 0`), and `PGP_PP_PRIV_KEY` contain non-zero bytes (see the commented template in `main/secrets.c.example`).
+- **Empty slot**: an all-zero slot is skipped during profile selection and never advertised.
+
+Values are only compared against zero — **no key material or MAC is ever logged**:
 
 - **Boot fallback**: if the persisted NVS slot is empty (or out of range), the firmware automatically falls back to the **first configured slot** and persists it, so it never boots into an empty slot.
 - **PWR ≥ 2.5 s cycle**: skips empty slots (same detection as before, now shared with the menu).
@@ -445,6 +451,7 @@ See [docs/TEST-ESP32S3-LCD-1.54.md](docs/TEST-ESP32S3-LCD-1.54.md) for the hardw
 ## 14. Project links
 
 - Go Plus emulator: https://github.com/yohanes/pgpemu
+- Architecture overview: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - ESP32 TFT display library: https://github.com/loboris/ESP32_TFT_library
 - This fork (original Sulpog): https://github.com/tristannottelman/Sulpog
 - Companion app / control service spec: https://github.com/shortcuts/pgpemu
